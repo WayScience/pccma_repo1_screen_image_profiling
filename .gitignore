@@ -31,3 +31,6 @@ __pycache__/
 
 # Ignore uv virtual environments (created from environments/*/uv.lock)
 .venv/
+
+# Ignore macOS Finder metadata
+.DS_Store
