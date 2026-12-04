@@ -12,9 +12,6 @@ import argparse
 import pathlib
 import pprint
 
-import sys
-
-sys.path.append("../../utils")
 import cp_parallel
 
 # check if in a jupyter notebook
@@ -57,8 +54,8 @@ else:
 # set the run type for the parallelization
 run_name = "illumination_correction"
 
-# set path for CellProfiler pipeline
-path_to_pipeline = pathlib.Path("./pipeline/illum.cppipe").resolve(strict=True)
+# set path for the shared CellProfiler IC pipeline (5 Cell Painting channels + 1 brightfield)
+path_to_pipeline = pathlib.Path("../../shared_ic_pipeline/illum_single_brightfield.cppipe").resolve(strict=True)
 
 # set main output dir for all plates if it doesn't exist
 output_dir = pathlib.Path("./illum_directory")
@@ -95,7 +92,9 @@ pprint.pprint(plate_info_dictionary, indent=4)
 # In[4]:
 
 
-cp_parallel.run_cellprofiler_parallel(
-    plate_info_dictionary=plate_info_dictionary, run_name=run_name
+cp_parallel.run_parallel(
+    plate_info_dictionary=plate_info_dictionary,
+    run_name=run_name,
+    conserve_memory=True,
 )
 
