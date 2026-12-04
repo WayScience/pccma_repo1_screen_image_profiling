@@ -27,3 +27,6 @@ dependencies:
 - pip:
     - cellprofiler==4.2.8
     - pe2loaddata>=0.1.2
+    # run CellProfiler headless in parallel (replaces the old utils/cp_parallel.py copy)
+    # pinned to a tagged release for reproducibility; bump the tag to upgrade
+    - cp_parallel @ git+https://github.com/WayScience/CP_Parallel.git@v0.1.0
