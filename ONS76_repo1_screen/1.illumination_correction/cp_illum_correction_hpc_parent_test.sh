@@ -26,11 +26,11 @@ module load miniforge
 conda init bash
 conda activate pccma_repo1_cp_env
 
-# convert all notebooks to python scripts (if any exist)
-jupyter nbconvert --to=script --FilesWriter.build_directory=nbconverted/ *.ipynb
+# convert all notebooks to python scripts (stop if this fails so stale scripts are not run)
+jupyter nbconvert --to=script --FilesWriter.build_directory=nbconverted/ *.ipynb || { echo "nbconvert failed; no jobs submitted"; exit 1; }
 
-# create the LoadData CSVs (all plates, same as the full run) before submitting the test job
-python nbconverted/0.create_loaddata_csvs.py --HPC
+# create the LoadData CSVs (all plates, same as the full run) before submitting the test job (stop if it fails so stale/partial CSVs are not submitted)
+python nbconverted/0.create_loaddata_csvs.py --HPC || { echo "LoadData CSV creation failed; no jobs submitted"; exit 1; }
 
 loaddata_file="$(pwd)/loaddata_csvs/${test_plate}_loaddata.csv"
 if [ ! -f "$loaddata_file" ]; then
