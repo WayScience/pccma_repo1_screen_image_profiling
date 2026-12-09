@@ -14,9 +14,9 @@ and rejects missing or unknown keys. It has three groups of keys:
 
 | Group | Keys |
 |---|---|
-| the screen | `cell_line`, `screen_name` (prefixes every saved table), `profiles_dir` (the screen's folder on the mount; `PROFILES_DIR` overrides it) |
+| the screen | `cell_line`, `screen_name` (prefixes every saved table) |
 | inputs | `raw_profile_dirs` (candidate folders; the first that exists is used), `raw_profile_suffix`, `platemap_dir`, `barcode_platemap_file`, `platemap_columns`, `platemap_rename`, `annotate_join_on`, `nuclei_location_columns` |
-| per-plate outputs | `qc_dir`, `annotated_dir`, `bulk_dir`, `annotated_subdir`, `annotated_glob`, `per_plate_glob` |
+| where things are written | `qc_dir`, `annotated_dir`, `bulk_dir`, `annotated_glob`, `per_plate_glob` (all local folders under `data/`) |
 
 A new screen needs a new `screen_config_<cell line>.yaml` and a copy of the notebook for its cell line, not new code. (In file names the cell line has no dash: `CHP134`, `SKNAS`.)
 
@@ -44,16 +44,33 @@ uv, Python 3.12, `pyproject.toml` / `uv.lock` (pycytominer 1.7.1, pandas 2.3.3, 
 pyarrow 20). Create it with `uv sync`; `run_pipeline.sh` and `utils/run_full_profiling.sh` use `.venv`. Checks against
 pycytominer: `uv run pytest` (the tests are in `tests/`).
 
-## Where things are written (bandicoot; existing files are never overwritten)
+## Where things are written: locally, under `data/`
 
-| Folder | New files |
+Everything the pipeline writes goes to the screen's `3.process_features/data/` folder, and the steps read their inputs from there
+too; nothing reads or writes the bandicoot mount (only the raw profile folders in `raw_profile_dirs` can be elsewhere, and the
+earlier QC steps read images from it).
+
+| Folder (under `data/`) | Files |
 |---|---|
-| `<screen profiles>/bulk_profiles/` (CHP-134: `CHP-134_repo1_profiles/profiles/`; SK-N-AS: `SK-N-AS_repo1_profiles/`) | `<screen>_well_cell_counts.csv`; `<screen>_pooled_bulk_corrected_feature_selected.parquet` (main); `<screen>_pooled_bulk_base_feature_selected.parquet`; `<screen>_correction_well_shift.parquet`, `_correction_well_effects.parquet`, `_correction_plate_scale_corrected.parquet`, `_correction_plate_scale_base.parquet`, `_correction_features.json`, `_correction_layout_amplitudes.csv`; `<screen>_sc_selected_features_corrected.json` |
-| `<screen profiles>/single_cell_profiles/` | `<plate>_sc_corrected_stats.pkl` (intermediate); `<plate>_sc_corrected_feature_selected.parquet` (final single cells); timing logs |
-| `<screen profiles>/run_logs/` | status file and one log per step and plate |
+| `annotated_profiles/` | `<plate>_annotated.parquet` |
+| `bulk_profiles/` | `<plate>_bulk_aggregated.parquet` per plate; and for the screen `<screen>_well_cell_counts.csv`; `<screen>_pooled_bulk_corrected_feature_selected.parquet` (main); `<screen>_pooled_bulk_base_feature_selected.parquet`; `<screen>_correction_well_shift.parquet`, `_correction_well_effects.parquet`, `_correction_plate_scale_corrected.parquet`, `_correction_plate_scale_base.parquet`, `_correction_features.json`, `_correction_layout_amplitudes.csv` |
 
-Large files are written to local scratch, copied, and accepted only if a checksum read back from the mount matches
-(`utils/profiling/io_utils.py`): a large direct write to the mount was once seen to lose 16 MiB regions silently.
+The per-plate steps skip plates that already have output (`OVERWRITE=1` redoes them); the counts step skips counted plates; the pooled
+steps always recompute and overwrite their output.
+
+### Syncing to the mount (only when asked)
+
+The pipeline never copies to the mount by itself. When the outputs should be kept there, copy them (from `3.process_features/`):
+
+```bash
+# CHP-134
+rsync -av data/bulk_profiles/ ~/mnt/bandicoot/PCCMA_data/CHP-134_repo1_profiles/profiles/bulk_profiles/
+# SK-N-AS
+rsync -av data/bulk_profiles/ ~/mnt/bandicoot/PCCMA_data/SK-N-AS_repo1_profiles/bulk_profiles/
+```
+
+Check that `~/mnt/bandicoot` is mounted first (`df ~/mnt/bandicoot` should show the network share; otherwise it is an ordinary local
+folder and the copy would land on the laptop).
 
 ## Run order (`utils/run_full_profiling.sh`)
 

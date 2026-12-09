@@ -5,9 +5,6 @@
 # ---- the screen ----
 cell_line: SK-N-AS
 screen_name: SK-N-AS_repo1_screen                 # prefixes every saved table
-profiles_dir: ~/mnt/bandicoot/PCCMA_data/SK-N-AS_repo1_profiles
-# profiles_dir is the screen's folder on the bandicoot mount: well cell counts, the pooled bulk profiles and the correction tables
-# are written to <profiles_dir>/bulk_profiles (the PROFILES_DIR environment variable overrides it)
 
 # ---- inputs ----
 # one converted profile per plate before QC, from 0.convert_cytotable.ipynb (tens of GB per plate); the first folder that
@@ -24,10 +21,9 @@ platemap_rename: {}     # renames applied to every platemap before annotation
 annotate_join_on: [Metadata_Well_Position, Image_Metadata_Well]   # [platemap column, profile column]
 nuclei_location_columns: [Nuclei_Location_Center_X, Nuclei_Location_Center_Y]
 
-# ---- outputs of the per-plate steps (and where the whole-screen steps read them back) ----
+# ---- where everything is written: local folders next to the notebook (sync to the bandicoot mount only when asked; see PROFILING_PIPELINE.md) ----
 qc_dir: data/qc_results
 annotated_dir: data/annotated_profiles
-bulk_dir: data/bulk_profiles
-annotated_subdir: annotated_profiles     # under profiles_dir
+bulk_dir: data/bulk_profiles     # per-plate aggregates and every whole-screen output
 annotated_glob: "*_annotated.parquet"
 per_plate_glob: "*_bulk_aggregated.parquet"

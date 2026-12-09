@@ -178,7 +178,7 @@ done
 # Step 3a: cells per well (whole screen, run once). Counts the QC-passed cells in
 # every well from the annotated profiles of step 2 (reads only the well column).
 # 3b needs the counts to estimate the cell-count effect. Resumable: plates already in
-# <screen profiles>/bulk_profiles/<screen>_well_cell_counts.csv (on the bandicoot mount) are skipped.
+# data/bulk_profiles/<screen>_well_cell_counts.csv are skipped.
 # -----------------------------
 echo "======================================"
 echo "Step 3a: 2.bulk_profiles_CHP134.ipynb STEPS=counts (whole screen)"
@@ -202,9 +202,9 @@ fi
 # features, line up and match the DMSO columns, per-plate variant filter, subtract the
 # cell-count and plate-position effects, MAD normalization per plate, inverse normal
 # transform, pooled feature selection. It reads the per-plate *_bulk_aggregated.parquet files
-# of step 3 (from data/bulk_profiles, or the mount if that has none) and the cell counts from, and writes the <screen>_pooled_bulk_*_feature_selected.parquet
-# profiles and the <screen>_correction_* tables to, <screen profiles>/bulk_profiles on the
-# bandicoot mount (PROFILES_DIR overrides it). It always recomputes, overwriting its output.
+# of step 3 and the cell counts from, and writes the <screen>_pooled_bulk_*_feature_selected.parquet
+# profiles and the <screen>_correction_* tables to, data/bulk_profiles. It always recomputes,
+# overwriting its output.
 # -----------------------------
 echo "======================================"
 echo "Step 3b: 2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize (whole screen)"

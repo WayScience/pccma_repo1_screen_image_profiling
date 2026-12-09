@@ -51,7 +51,6 @@ class ScreenConfig:
     # the screen
     cell_line: str                        # e.g. "CHP-134"
     screen_name: str                      # e.g. "CHP-134_repo1_screen"; prefixes every saved table
-    profiles_dir: str                     # the screen's profiles folder on bandicoot (PROFILES_DIR overrides): counts and pool read and write here
     # inputs
     raw_profile_dirs: tuple               # folders that may hold one profile per plate before QC; the first that exists is used
     raw_profile_suffix: str               # what follows the plate id in those file names: "_converted.parquet" or ".parquet"
@@ -64,8 +63,7 @@ class ScreenConfig:
     # outputs of the per-plate steps, and the file patterns the whole-screen steps read them back with
     qc_dir: pathlib.Path                  # read: the per-cell QC flags of 1.single_cell_qc
     annotated_dir: pathlib.Path           # written by annotate
-    bulk_dir: pathlib.Path                # per-plate aggregates, written by aggregate
-    annotated_subdir: str                 # under profiles_dir: where counts looks for the annotated profiles
+    bulk_dir: pathlib.Path                # per-plate aggregates (written by aggregate) and every whole-screen output: counts, bulk profiles, correction tables
     annotated_glob: str
     per_plate_glob: str                   # the per-plate aggregates that pool reads
 
@@ -130,15 +128,6 @@ def _log_timing(path: pathlib.Path, header: list[str], row: list[str]) -> None:
         if write_header:
             writer.writerow(header)
         writer.writerow(row)
-
-
-def _input_dir(env_var: str, local_dir: pathlib.Path, mount_dir: pathlib.Path, glob: str) -> pathlib.Path:
-    """Where a whole-screen step reads its per-plate inputs: $env_var if set; else the folder the per-plate steps wrote to
-    (`local_dir`) if it holds any matching file, so a full `run_pipeline.sh` run needs no copying; else the screen's folder on
-    the bandicoot mount (`mount_dir`), where the per-plate files are kept once a screen is finished."""
-    if os.environ.get(env_var):
-        return pathlib.Path(os.environ[env_var]).expanduser()
-    return local_dir if any(local_dir.glob(glob)) else mount_dir
 
 
 def _platemap_path(config: ScreenConfig, barcode_platemap: pd.DataFrame, plate_id: str):
@@ -271,12 +260,10 @@ def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
     """Count the quality-controlled cells of every well from the annotated profiles (only the plate and well columns are read).
 
     Plates already in the output are skipped ($OVERWRITE=1 recounts everything); the file is rewritten after every plate.
-    The annotated profiles are read from `ANNOTATED_DIR` if set, else from the annotate step's output folder if it has any,
-    else from the screen's folder on the mount.
+    Reads the annotated profiles from `annotated_dir` and writes the counts to `bulk_dir`.
     """
-    profiles_dir = pathlib.Path(os.environ.get("PROFILES_DIR", config.profiles_dir)).expanduser()
-    annotated_dir = _input_dir("ANNOTATED_DIR", config.annotated_dir, profiles_dir / config.annotated_subdir, config.annotated_glob)
-    output_file = profiles_dir / "bulk_profiles" / f"{config.screen_name}_well_cell_counts.csv"
+    annotated_dir = config.annotated_dir
+    output_file = config.bulk_dir / f"{config.screen_name}_well_cell_counts.csv"
     overwrite = os.environ.get("OVERWRITE", "").strip().lower() in ("1", "true", "yes")
     files = sorted(annotated_dir.glob(config.annotated_glob))
     if not files:
@@ -334,11 +321,6 @@ class CorrectedProfiles:
     layout_by_plate: pd.Series
 
 
-def _output_dir(config: ScreenConfig) -> pathlib.Path:
-    """Where the whole-screen steps read the cell counts from and write to: <profiles_dir>/bulk_profiles."""
-    return pathlib.Path(os.environ.get("PROFILES_DIR", config.profiles_dir)).expanduser() / "bulk_profiles"
-
-
 def _report(step: str, profiles: pd.DataFrame, features: list) -> None:
     n_controls = int(bulk_utils.control_mask(profiles, bulk_utils.NEGATIVE_CONTROL_QUERY).sum())
     print(f"{step}: {len(profiles)} wells ({n_controls} controls) on {profiles[PLATE_COLUMN].nunique()} plates, {len(features)} features")
@@ -358,14 +340,13 @@ def _plate_key(plates: pd.Series) -> pd.Series:
 def pool_plates(config: ScreenConfig) -> PooledProfiles:
     """Step 1-2: pool the per-plate aggregates, drop empty wells and the features that are missing or infinite anywhere.
 
-    The per-plate aggregates are read from `BULK_PROFILES_DIR` if set, else from the aggregate step's output folder if it has
-    any, else from the screen's folder on the mount. Stops if a plate listed in the screen's barcode-to-platemap file has no
+    Reads the per-plate aggregates from `bulk_dir`. Stops if a plate listed in the screen's barcode-to-platemap file has no
     per-plate file, unless `ALLOW_PARTIAL` is set. The plate design (which columns hold the controls and the compounds) is
     read from the platemaps.
     """
     platemap_dir = pathlib.Path(config.platemap_dir)
     barcode_platemap_file = platemap_dir / config.barcode_platemap_file
-    aggregate_dir = _input_dir("BULK_PROFILES_DIR", config.bulk_dir, _output_dir(config), config.per_plate_glob)
+    aggregate_dir = config.bulk_dir
     plate_files = sorted(aggregate_dir.glob(config.per_plate_glob))
     if not plate_files:
         raise FileNotFoundError(f"no per-plate profile files matching {config.per_plate_glob} in {aggregate_dir}")
@@ -403,7 +384,7 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     """
     if pooled is None:
         raise ValueError("`correct` needs the result of `pool_plates`: run the pool step in the same process (STEPS=pool,correct,normalize)")
-    out_dir = _output_dir(config)
+    out_dir = config.bulk_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     screen_name, design = config.screen_name, pooled.design
     query = bulk_utils.NEGATIVE_CONTROL_QUERY
@@ -479,7 +460,7 @@ def normalize(config: ScreenConfig, corrected: CorrectedProfiles | None) -> None
     """
     if corrected is None:
         raise ValueError("`normalize` needs the result of `correct`: run the correct step in the same process (STEPS=pool,correct,normalize)")
-    out_dir = _output_dir(config)
+    out_dir = config.bulk_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     screen_name, query = config.screen_name, bulk_utils.NEGATIVE_CONTROL_QUERY
     profiles, features = corrected.profiles, corrected.features
