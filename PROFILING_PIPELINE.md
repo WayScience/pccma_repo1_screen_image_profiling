@@ -112,6 +112,8 @@ The base set skips steps 7-8.
 
 3b stops if a plate listed in the screen's `barcode_platemap.csv` has no per-plate file, and `run_pipeline.sh` skips 3b when a
 plate's aggregation or the cell counts failed. `ALLOW_PARTIAL=1` overrides both, for a deliberate run on some plates (3b then warns).
+`run_pipeline.sh` takes its plate list from `raw_profile_dirs` and aborts if it finds none, so that no step runs on earlier
+outputs. It skips the single-cell steps if 3b did not succeed, or if the 4b and 5b notebooks are not in the checkout.
 
 ### Step 7 (CFReT-style: shared models, one amplitude per layout)
 
