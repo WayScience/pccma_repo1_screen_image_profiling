@@ -1,6 +1,6 @@
 # Shared illumination correction (IC) pipeline
 
-[`illum_single_brightfield.cppipe`](./illum_single_brightfield.cppipe) is the CellProfiler pipeline every REPO1 screen uses in its `1.illumination_correction` module (CHP-134, SK-N-AS, ONS76, A673).
+[`illum_single_brightfield.cppipe`](./illum_single_brightfield.cppipe) is the CellProfiler pipeline every REPO1 screen uses in its `1.illumination_correction` module.
 
 CHP-134 and SK-N-AS were processed with an earlier version that also measured blur and did not ignore flag skips on the last image set.
 Measuring blur made the pipelines run unnecessarily longer as we do not export these metrics or use for flagging.
@@ -27,6 +27,6 @@ For each channel:
 
 FlagImage's `Ignore flag skips on last cycle?` is set to `Yes` now after processing CHP-134 and SK-N-AS screens.
 
-**Why:** the IC functions are only saved on the last image set of the plate. If that image set is saturated and gets skipped, the upsampled functions are never created, SaveImages fails, and no IC functions are saved for the plate. CellProfiler can still exit without an error when this happens. This happened for A673 plate `BR00152194`.
+**Why:** the IC functions are only saved on the last image set of the plate. If that image set is saturated and gets skipped, the upsampled functions are never created, SaveImages fails, and no IC functions are saved for the plate. CellProfiler can still exit without an error when this happens. This happened for A673 plate `BR00152194`. See [CellProfiler issue #5310](https://github.com/CellProfiler/CellProfiler/issues/5310) for details.
 
 **Limitation:** if the last image set of a plate is saturated, it is still included in that plate's IC functions. It is one image set out of about 3,456, so its effect on the averaged and smoothed functions should be negligible. We can not avoid this due to how CellProfiler as restricted this part of the pipeline. Its saturation flag (`Metadata_Is_SaturatedQC`) is still recorded in next pipeline and can be used for filtering downstream.
