@@ -1,8 +1,8 @@
 #!/bin/bash
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --partition=amilan
-#SBATCH --qos=normal
+#SBATCH --partition=acpu
+#SBATCH --qos=cpu-normal
 #SBATCH --account=amc-general
 #SBATCH --time=30:00
 #SBATCH --output=cp_parent_test-%j.out
@@ -46,7 +46,7 @@ echo "Submitted IC test job ${child_job_id} for ${test_plate}"
 # after the child job ends (success or not), record its wall time and peak memory
 report="$(pwd)/ic_resource_test_${test_plate}.txt"
 report_job_id=$(sbatch --parsable --dependency=afterany:"${child_job_id}" \
-    --partition=amilan --qos=normal --account=amc-general \
+    --partition=acpu --qos=cpu-normal --account=amc-general \
     --ntasks=1 --mem=1G --time=05:00 --output=/dev/null \
     --wrap="{ echo 'IC resource test: ${test_plate} (job ${child_job_id})'; \
         sacct -j ${child_job_id} --format=JobID,State,ExitCode,Elapsed,MaxRSS,ReqMem,Timelimit -P; \

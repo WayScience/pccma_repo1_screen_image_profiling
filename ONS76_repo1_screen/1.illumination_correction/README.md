@@ -4,11 +4,9 @@ This module calculates one illumination correction function per channel per plat
 
 ## Pipeline
 
-All screens use the shared [`illum_single_brightfield.cppipe`](../../shared_ic_pipeline/illum_single_brightfield.cppipe) pipeline:
+This module uses the shared [`illum_single_brightfield.cppipe`](../../shared_ic_pipeline/illum_single_brightfield.cppipe) pipeline (5 Cell Painting channels plus one brightfield). See the [shared pipeline README](../../shared_ic_pipeline/README.md) for what it does, its quality control, and its limitations.
 
-- Corrects the 5 Cell Painting channels (DNA, ER, RNA, AGP, Mito) plus one brightfield channel.
-- This screen images three brightfield planes (`Brightfield high`, `+5 z-stack`, `-5 z-stack`). Only the middle plane (`Brightfield high`) is used, set in [`load_data_config/config.yml`](./load_data_config/config.yml).
-- Images are only flagged for saturation. Blur is not calculated in IC.
+This screen images three brightfield planes (`Brightfield high`, `+5 z-stack`, `-5 z-stack`). Only the middle plane (`Brightfield high`) is used, set in [`load_data_config/config.yml`](./load_data_config/config.yml).
 
 ## Data
 
@@ -29,12 +27,13 @@ Outputs go to `illum_directory/<plate>/` (`<plate>_Illum<Channel>.npy` per chann
 
 ## Run on Alpine
 
-1. **Environment (once).** The CellProfiler environment (`pccma_repo1_cp_env`) needs CP_Parallel. From an `acompile` session:
+1. **Environment (once).** The CellProfiler environment (`pccma_repo1_cp_env`) needs CP_Parallel. It is listed in `environments/cellprofiler_env.yml`, but on Alpine `mamba env update` did not install it, so pip install it into the environment from an `acompile` session (internet is needed for the GitHub install):
 
    ```bash
    module load miniforge
    conda activate pccma_repo1_cp_env
    pip install "cp_parallel @ git+https://github.com/WayScience/CP_Parallel.git@v0.1.0"
+   python -c "import cp_parallel"   # no error means it is installed
    ```
 
 2. **Test one plate** to check the time and memory request:
@@ -51,4 +50,4 @@ Outputs go to `illum_directory/<plate>/` (`<plate>_Illum<Channel>.npy` per chann
    sbatch cp_illum_correction_hpc_parent.sh
    ```
 
-If CellProfiler fails for a plate, its child job exits with an error, so it shows as `FAILED` in `sacct`. See `logs/` for the CellProfiler output.
+If CellProfiler fails for a plate, or any of its 6 IC functions are missing afterwards (CellProfiler can exit without an error when saving fails), its child job exits with an error, so it shows as `FAILED` in `sacct`. See `logs/` for the CellProfiler output.

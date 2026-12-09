@@ -106,3 +106,18 @@ if failed_runs:
         f"CellProfiler failed for {len(failed_runs)} of {len(results)} run(s); see ./logs"
     )
 
+# CellProfiler can still exit 0 when saving fails at the end of a run (e.g., post-group
+# SaveImages errors), so also check that all 6 IC functions were saved for the plate
+# (see https://github.com/CellProfiler/CellProfiler/issues/5310)
+expected_channels = ["DNA", "ER", "RNA", "AGP", "Mito", "Brightfield"]
+missing_files = [
+    f"{name}_Illum{channel}.npy"
+    for channel in expected_channels
+    if not (output_dir / name / f"{name}_Illum{channel}.npy").exists()
+]
+if missing_files:
+    raise SystemExit(
+        f"Missing IC functions for {name}: {', '.join(missing_files)}; see ./logs"
+    )
+print(f"All {len(expected_channels)} IC functions saved for {name}")
+

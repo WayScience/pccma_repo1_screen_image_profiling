@@ -2,13 +2,15 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --mem=10G
-#SBATCH --partition=amilan
-#SBATCH --qos=normal
+#SBATCH --partition=acpu
+#SBATCH --qos=cpu-normal
 #SBATCH --account=amc-general
 #SBATCH --time=08:00:00
 #SBATCH --output=run_CP_child-%j.out
 
-# 1 task at 10GB RAM for the core for 8 hours (same as CHP-134 and SK-N-AS; right-size after the one-plate test)
+# 1 task at 10GB RAM for the core for 8 hours (same as CHP-134 and SK-N-AS)
+# one-plate tests on Alpine (2026-12-08): ONS76 BR00152035 took 3h20m and A673 BR00152194 took 4h02m, both COMPLETED;
+# memory always reads ~100% of the request because file cache from reading the images is counted, not because CP needs it
 
 # activate cellprofiler environment
 module load miniforge
