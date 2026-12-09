@@ -1,6 +1,7 @@
 # uv environment for profile processing (3.process_features).
-# It is the preprocessing environment for new screens. CHP-134 and SK-N-AS were processed with the original
-# pccma_repo1_preprocessing_env conda environment (../preprocessing_env.yml), so their scripts still use conda. That yml's conda pins (e.g., pandas=1.4.4,
+# The profiling environment is the uv project at the repository root; whether this one is retired or aligned with it is still to be
+# decided. CHP-134 and SK-N-AS were first processed with the original pccma_repo1_preprocessing_env conda environment
+# (../preprocessing_env.yml), which their conversion and HPC wrapper scripts still activate. That yml's conda pins (e.g., pandas=1.4.4,
 # numpy=1.22, scipy=1.10.0) were overridden by pip when installing pycytominer==1.7.1 etc., so the installed versions below
 # (not the yml pins) are what the screens were processed with.
 #
