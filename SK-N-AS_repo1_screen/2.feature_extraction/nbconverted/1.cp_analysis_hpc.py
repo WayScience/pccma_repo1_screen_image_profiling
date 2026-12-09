@@ -12,9 +12,6 @@ import argparse
 import pathlib
 import pprint
 
-import sys
-
-sys.path.append("../../utils")
 import cp_parallel
 
 # check if in a jupyter notebook
@@ -97,7 +94,9 @@ pprint.pprint(plate_info_dictionary, indent=4)
 # In[4]:
 
 
-cp_parallel.run_cellprofiler_parallel(
-    plate_info_dictionary=plate_info_dictionary, run_name=run_name
+cp_parallel.run_parallel(
+    plate_info_dictionary=plate_info_dictionary,
+    run_name=run_name,
+    conserve_memory=True,
 )
 
