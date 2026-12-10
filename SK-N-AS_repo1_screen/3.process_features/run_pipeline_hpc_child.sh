@@ -41,33 +41,25 @@ else
 fi
 
 # Step 2: annotation
-PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.annotate.py
+STEPS=annotate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
 if [ $? -ne 0 ]; then
     echo "Annotation FAILED for plate: $plate_id"
     failed_steps+=("annotate")
 fi
 
-# Step 3: bulk processing (per-plate aggregate/normalize/feature-select --
-# sphering is not run here; run 3b.sphering.ipynb locally instead)
-PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/3.bulk_processing.py
+# Step 3: aggregation (per-plate only -- the whole-screen steps that follow,
+# the counts and pool steps of 2.bulk_profiles_SKNAS.ipynb, are not run here; run
+# them once every plate's aggregated profile is in)
+STEPS=aggregate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
 if [ $? -ne 0 ]; then
-    echo "Bulk processing FAILED for plate: $plate_id"
-    failed_steps+=("bulk_processing")
+    echo "Aggregation FAILED for plate: $plate_id"
+    failed_steps+=("aggregate")
 fi
 
-# Step 4: single-cell normalization
-PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/4.single_cell_normalize.py
-if [ $? -ne 0 ]; then
-    echo "Single-cell normalization FAILED for plate: $plate_id"
-    failed_steps+=("single_cell_normalize")
-fi
-
-# Step 5: single-cell feature selection
-PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/5.single_cell_feature_select.py
-if [ $? -ne 0 ]; then
-    echo "Single-cell feature selection FAILED for plate: $plate_id"
-    failed_steps+=("single_cell_feature_select")
-fi
+# Steps after this need the whole-screen tables from the counts and pool steps (STEPS=counts, then STEPS=pool,correct,normalize), so they are
+# not run here. Once every plate's aggregate is in, run those two once, then submit
+# run_single_cell_hpc_child.sh per plate with STAGE=stats, run 5b.single_cell_feature_select once, and submit it
+# again per plate with STAGE=apply.
 
 conda deactivate
 

@@ -1,21 +1,15 @@
 #!/bin/bash
 #
 # Run the full feature-processing pipeline, in order:
-#   1.single_cell_qc.ipynb              -> one QC-annotations parquet per plate (via papermill,
-#                                          which keeps the executed notebook per plate for review)
-#   2.annotate.ipynb                    -> one annotated single-cell profile per plate, shared
-#                                          input for both branches below (via nbconverted script,
-#                                          one plate/process at a time)
-#   3.bulk_processing.ipynb             -> aggregated/normalized/feature-selected bulk profiles
-#                                          (via nbconverted script, one plate/process at a time)
-#   3b.sphering.ipynb                   -> whole-screen sphering step, once every plate has been
-#                                          bulk-processed (via nbconverted script, a single process
-#                                          -- split out of 3.bulk_processing.ipynb so it can be
-#                                          invoked directly instead of via a SPHERING_ONLY flag)
-#   4.single_cell_normalize.ipynb       -> normalized single-cell profiles (via nbconverted
-#                                          script, one plate/process at a time)
-#   5.single_cell_feature_select.ipynb  -> feature-selected single-cell profiles (via nbconverted
-#                                          script, one plate/process at a time)
+#   1.single_cell_qc.ipynb              -> one QC-annotations parquet per plate (via papermill)
+#   2.bulk_profiles_SKNAS.ipynb STEPS=annotate  -> one annotated, QC-passed single-cell profile per plate
+#   2.bulk_profiles_SKNAS.ipynb STEPS=aggregate -> per-plate aggregated (un-normalized) bulk profiles
+#   2.bulk_profiles_SKNAS.ipynb STEPS=counts    -> cells per well (whole screen)
+#   2.bulk_profiles_SKNAS.ipynb STEPS=pool,correct,normalize -> whole-screen bulk profiles and the well/plate correction tables
+#                         (the notebook runs all six steps top to bottom; screen_config_SKNAS.yaml describes the screen)
+#   4b.single_cell_correct.ipynb        -> STAGE=stats: statistics of every normalized single cell, per plate
+#   5b.single_cell_feature_select.ipynb -> single-cell features selected on all cells' statistics (whole screen)
+#   4b.single_cell_correct.ipynb        -> STAGE=apply: corrected, normalized single cells per plate
 #
 # Unlike CHP-134_repo1_screen's run_pipeline.sh, there is no merge_profiles
 # step here: 0.convert_cytotable.ipynb (run separately, via
@@ -26,10 +20,10 @@
 # Annotation used to be duplicated -- once inside bulk processing, once inside
 # single-cell processing -- so it ran (and held both a plate's raw profile and
 # its annotated copy in memory at once, each tens of GB) twice per plate. It's
-# now its own step (2.annotate.ipynb) that both downstream branches read from,
+# now its own step (2.bulk_profiles_SKNAS.ipynb, STEPS=annotate) that both downstream branches read from,
 # so that memory-heavy merge only happens once per plate.
 #
-# Steps 2, 3, 4, and 5 all run one plate per `python` invocation (PLATE_ID env
+# The per-plate steps all run one plate per `python` invocation (PLATE_ID env
 # var) rather than looping over all plates inside a single long-lived process.
 # Each plate's memory is fully released back to the OS when its process
 # exits, which avoids the cross-plate memory buildup that can otherwise lead
@@ -41,9 +35,7 @@
 #
 # Each plate's per-stage timing (and a total) is appended to a timing_log.csv
 # under that step's output directory (data/annotated_profiles,
-# data/bulk_profiles, or data/single_cell_profiles -- the latter split into
-# timing_log_normalize.csv and timing_log_feature_select.csv since steps 4
-# and 5 run as separate processes).
+# data/bulk_profiles, or the single-cell stats / corrected folders).
 #
 # By default, every step skips a plate that already has output. Set
 # OVERWRITE=1 (e.g. `OVERWRITE=1 ./run_pipeline.sh`) to reprocess and
@@ -52,11 +44,6 @@
 set -uo pipefail
 
 overwrite="${OVERWRITE:-}"
-
-# Converted single-cell profiles live on the external drive, one parquet per
-# plate, produced by 0.convert_cytotable.ipynb -- not under ./data like
-# CHP-134's merged_profiles.
-converted_dir="/media/18tbdrive2/SK-N-AS_repo1_profiles/converted_profiles"
 
 # -----------------------------
 # Total runtime tracking (printed on exit, success or failure, via trap)
@@ -75,23 +62,12 @@ trap print_total_time EXIT
 # -----------------------------
 # Initialize environment
 # -----------------------------
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate pccma_repo1_preprocessing_env
-
-if ! command -v papermill >/dev/null 2>&1; then
-    echo "papermill not found on PATH after activating pccma_repo1_preprocessing_env; aborting."
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ ! -x "$repo_root/.venv/bin/python" ]; then
+    echo "uv environment not found at $repo_root/.venv; run 'uv sync' in $repo_root first; aborting."
     exit 1
 fi
-
-if ! python -c "import pandas, pyarrow, pycytominer" >/dev/null 2>&1; then
-    echo "Active Python ($(command -v python)) is missing required packages (pandas/pyarrow/pycytominer); aborting."
-    exit 1
-fi
-
-if [ ! -d "$converted_dir" ]; then
-    echo "Converted profiles directory not found: $converted_dir (external drive mounted?); aborting."
-    exit 1
-fi
+source "$repo_root/.venv/bin/activate"
 
 failed_plates=()
 
@@ -102,9 +78,15 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
-mapfile -t plate_ids < <(find "$converted_dir" -maxdepth 1 -name "*_converted.parquet" -printf "%f\n" | sed 's/_converted\.parquet$//' | sort)
+# The plates come from raw_profile_dirs in the screen's configuration, the same place the notebook reads them from.
+mapfile -t plate_ids < <(python -c 'import sys; sys.path.insert(0, "../../utils"); from profiling import bulk_pipeline as bp
+for plate in bp.plate_names(bp.load_config("screen_config_SKNAS.yaml")): print(plate)')
 
 echo "Number of plates found: ${#plate_ids[@]}"
+if [ ${#plate_ids[@]} -eq 0 ]; then
+    echo "No raw profiles found (see raw_profile_dirs in screen_config_SKNAS.yaml); aborting, so that no step runs on earlier outputs."
+    exit 1
+fi
 
 # -----------------------------
 # Step 1: per-plate single-cell QC via papermill
@@ -151,7 +133,7 @@ done
 # single-cell branches below, so annotate() only runs once per plate.
 # -----------------------------
 echo "======================================"
-echo "Step 2: 2.annotate.ipynb (one plate at a time)"
+echo "Step 2: 2.bulk_profiles_SKNAS.ipynb STEPS=annotate (one plate at a time)"
 echo "======================================"
 
 for plate_id in "${plate_ids[@]}"; do
@@ -163,7 +145,7 @@ for plate_id in "${plate_ids[@]}"; do
     fi
 
     echo ">>> Running annotation for ${plate_id}"
-    PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.annotate.py
+    STEPS=annotate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
     exit_code=$?
 
     if [ "$exit_code" -ne 0 ]; then
@@ -175,120 +157,184 @@ for plate_id in "${plate_ids[@]}"; do
 done
 
 # -----------------------------
-# Step 3: bulk processing (one plate/process at a time; skips plates without
+# Step 3: aggregation (one plate/process at a time; skips plates without
 # an annotated profile, and already-processed plates)
 # -----------------------------
 echo "======================================"
-echo "Step 3: 3.bulk_processing.ipynb (one plate at a time)"
+echo "Step 3: 2.bulk_profiles_SKNAS.ipynb STEPS=aggregate (one plate at a time)"
 echo "======================================"
 
 for plate_id in "${plate_ids[@]}"; do
-    bulk_output="./data/bulk_profiles/${plate_id}_bulk_feature_selected.parquet"
+    bulk_output="./data/bulk_profiles/${plate_id}_bulk_aggregated.parquet"
 
     if [ -f "$bulk_output" ] && [ -z "$overwrite" ]; then
-        echo "✅ ${plate_id} already bulk-processed (found ${bulk_output})"
+        echo "✅ ${plate_id} already aggregated (found ${bulk_output})"
         continue
     fi
 
-    echo ">>> Running bulk processing for ${plate_id}"
-    PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/3.bulk_processing.py
+    echo ">>> Running aggregation for ${plate_id}"
+    STEPS=aggregate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
     exit_code=$?
 
     if [ "$exit_code" -ne 0 ]; then
-        echo "Bulk processing FAILED for plate: ${plate_id} (exit code $exit_code)"
-        failed_plates+=("bulk_processing:${plate_id}")
+        echo "Aggregation FAILED for plate: ${plate_id} (exit code $exit_code)"
+        failed_plates+=("aggregate:${plate_id}")
     else
-        echo "Bulk processing done for plate: ${plate_id}"
+        echo "Aggregation done for plate: ${plate_id}"
     fi
 done
 
 # -----------------------------
-# Step 3b: sphering (fits the whitening transform once on every plate's
-# pooled normalized profile -- there are no batches/replicate plate groups in
-# this screen -- then applies it once across the whole pooled screen, writing
-# a single spherized profile for the whole screen. Its own notebook/script
-# (3b.sphering.ipynb), split out of 3.bulk_processing.ipynb, so it can be
-# invoked directly here rather than needing a SPHERING_ONLY flag to skip that
-# script's per-plate loop.
+# Step 3a: cells per well (whole screen, run once). Counts the QC-passed cells in
+# every well from the annotated profiles of step 2 (reads only the well column).
+# 3b needs the counts to estimate the cell-count effect. Resumable: plates already in
+# data/bulk_profiles/<screen>_well_cell_counts.csv are skipped.
 # -----------------------------
 echo "======================================"
-echo "Step 3b: 3b.sphering.ipynb (whole screen)"
+echo "Step 3a: 2.bulk_profiles_SKNAS.ipynb STEPS=counts (whole screen)"
 echo "======================================"
 
-spherized_file="./data/spherized_profiles/SK-N-AS_repo1_screen_pooled_bulk_spherized.parquet"
+echo ">>> Counting cells per well for the whole screen"
+STEPS=counts OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
+exit_code=$?
 
-if [ -f "$spherized_file" ] && [ -z "$overwrite" ]; then
-    echo "✅ Whole-screen spherized profile already exists (${spherized_file})"
+if [ "$exit_code" -ne 0 ]; then
+    echo "Cell counting FAILED (exit code $exit_code)"
+    failed_plates+=("well_cell_counts:whole_screen")
 else
-    echo ">>> Running sphering for the whole screen"
-    OVERWRITE="$overwrite" python nbconverted/3b.sphering.py
+    echo "Cell counting done for whole screen"
+fi
+
+# -----------------------------
+# Step 3b: pooled bulk processing (whole screen, run once). Pools every plate's
+# un-normalized aggregated profile (from step 3) and processes it in the order correct,
+# normalize, rank-transform, select (see 2.bulk_profiles_SKNAS.ipynb): drop NaN/inf
+# features, line up and match the DMSO columns, per-plate variant filter, subtract the
+# cell-count and plate-position effects, MAD normalization per plate, inverse normal
+# transform, pooled feature selection. It reads the per-plate *_bulk_aggregated.parquet files
+# of step 3 and the cell counts from, and writes the <screen>_pooled_bulk_*_feature_selected.parquet
+# profiles and the <screen>_correction_* tables to, data/bulk_profiles. It always recomputes,
+# overwriting its output.
+# -----------------------------
+echo "======================================"
+echo "Step 3b: 2.bulk_profiles_SKNAS.ipynb STEPS=pool,correct,normalize (whole screen)"
+echo "======================================"
+
+# A failed aggregation or cell count would make 3b process a partial screen (or stale counts) without saying so, and
+# overwrite the earlier whole-screen files with it. Skip 3b unless ALLOW_PARTIAL is set (a deliberate partial run).
+blocking_failures=()
+for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
+    case "$failure" in
+        aggregate:*|well_cell_counts:*) blocking_failures+=("$failure") ;;
+    esac
+done
+
+if [ ${#blocking_failures[@]} -gt 0 ] && [ -z "${ALLOW_PARTIAL:-}" ]; then
+    echo "Skipping pooled bulk processing: earlier steps failed for ${blocking_failures[*]}"
+    echo "(fix them and rerun, or set ALLOW_PARTIAL=1 to process the plates that finished)"
+    failed_plates+=("pooled_bulk_processing:skipped")
+else
+    echo ">>> Running pooled bulk processing for the whole screen"
+    STEPS=pool,correct,normalize python nbconverted/2.bulk_profiles_SKNAS.py
     exit_code=$?
 
     if [ "$exit_code" -ne 0 ]; then
-        echo "Sphering FAILED (exit code $exit_code)"
-        failed_plates+=("sphering:whole_screen")
+        echo "Pooled bulk processing FAILED (exit code $exit_code)"
+        failed_plates+=("pooled_bulk_processing:whole_screen")
     else
-        echo "Sphering done for whole screen"
+        echo "Pooled bulk processing done for whole screen"
     fi
 fi
 
 # -----------------------------
-# Step 4: single-cell normalization (one plate/process at a time; skips
-# plates without an annotated profile, and already-normalized plates)
+# The single-cell steps (4b, 5b, 4b-apply) apply the correction tables that step 3b has just written. They are skipped if 3b
+# did not succeed (they would use the tables of an earlier run), or if their notebooks are not part of this checkout.
 # -----------------------------
-echo "======================================"
-echo "Step 4: 4.single_cell_normalize.ipynb (one plate at a time)"
-echo "======================================"
+run_single_cell=1
+for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
+    case "$failure" in
+        pooled_bulk_processing:*) run_single_cell="" ;;
+    esac
+done
+if [ -z "$run_single_cell" ]; then
+    echo "Skipping the single-cell steps: pooled bulk processing did not succeed."
+    failed_plates+=("single_cell:skipped")
+elif [ ! -f nbconverted/4b.single_cell_correct.py ] || [ ! -f nbconverted/5b.single_cell_feature_select.py ]; then
+    echo "Skipping the single-cell steps: the 4b and 5b notebooks are not in this checkout."
+    run_single_cell=""
+fi
 
-for plate_id in "${plate_ids[@]}"; do
-    sc_normalized_output="./data/single_cell_profiles/${plate_id}_sc_normalized.parquet"
+if [ -n "$run_single_cell" ]; then
+    # -----------------------------
+    # Step 4b-stats: single-cell statistics (one plate/process at a time)
+    # Applies the 3b constants to every QC-passed cell (all variant features) and accumulates exact statistics
+    # of the plate's cells for feature selection. Writes <screen profiles>/single_cell_profiles/<plate>_sc_<variant>_stats.pkl.
+    # Needs scratch space for the plate's normalized matrix (SCRATCH_DIR; about 21 GB for the largest SK-N-AS plate).
+    # -----------------------------
+    echo "======================================"
+    echo "Step 4b-stats: single-cell statistics (one plate/process at a time)"
+    echo "======================================"
 
-    if [ -f "$sc_normalized_output" ] && [ -z "$overwrite" ]; then
-        echo "✅ ${plate_id} already normalized (found ${sc_normalized_output})"
-        continue
-    fi
+    variant="${VARIANT:-corrected}"
+    for plate_id in "${plate_ids[@]}"; do
+        plate_key="${plate_id// /_}"
+        echo ">>> Single-cell statistics for ${plate_id}"
+        STAGE="stats" PLATE_ID="$plate_key" OVERWRITE="$overwrite" VARIANT="$variant" python nbconverted/4b.single_cell_correct.py
+        exit_code=$?
 
-    echo ">>> Running single-cell normalization for ${plate_id}"
-    PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/4.single_cell_normalize.py
+        if [ "$exit_code" -ne 0 ]; then
+            echo "Single-cell stats FAILED for plate: ${plate_id} (exit code $exit_code)"
+            failed_plates+=("single_cell_stats:${plate_id}")
+        else
+            echo "Single-cell stats done for plate: ${plate_id}"
+        fi
+    done
+
+    # -----------------------------
+    # Step 5b: single-cell feature selection (whole screen, run once). Adds up the plates'
+    # statistics and runs pycytominer's filters on all cells, independently of the bulk profiles; writes
+    # <screen profiles>/bulk_profiles/<screen>_sc_selected_features_<variant>.json.
+    # -----------------------------
+    echo "======================================"
+    echo "Step 5b: 5b.single_cell_feature_select.ipynb (whole screen)"
+    echo "======================================"
+
+    VARIANT="${VARIANT:-corrected}" python nbconverted/5b.single_cell_feature_select.py
     exit_code=$?
 
     if [ "$exit_code" -ne 0 ]; then
-        echo "Single-cell normalization FAILED for plate: ${plate_id} (exit code $exit_code)"
-        failed_plates+=("single_cell_normalize:${plate_id}")
+        echo "Single-cell feature selection FAILED (exit code $exit_code)"
+        failed_plates+=("single_cell_feature_select:whole_screen")
     else
-        echo "Single-cell normalization done for plate: ${plate_id}"
-    fi
-done
-
-# -----------------------------
-# Step 5: single-cell feature selection (one plate/process at a time; skips
-# plates without a normalized profile, and already-processed plates)
-# -----------------------------
-echo "======================================"
-echo "Step 5: 5.single_cell_feature_select.ipynb (one plate at a time)"
-echo "======================================"
-
-for plate_id in "${plate_ids[@]}"; do
-    sc_output="./data/single_cell_profiles/${plate_id}_sc_feature_selected.parquet"
-
-    if [ -f "$sc_output" ] && [ -z "$overwrite" ]; then
-        echo "✅ ${plate_id} already processed (found ${sc_output})"
-        continue
+        echo "Single-cell feature selection done for whole screen"
     fi
 
-    echo ">>> Running single-cell feature selection for ${plate_id}"
-    PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/5.single_cell_feature_select.py
-    exit_code=$?
+    # -----------------------------
+    # Step 4b-apply: corrected, normalized single cells (one plate/process at a time)
+    # Writes <screen profiles>/single_cell_profiles/<plate>_sc_<variant>_feature_selected.parquet: every QC-passed cell, the
+    # selected features only, no inverse normal transform. Single cells are never sphered.
+    # -----------------------------
+    echo "======================================"
+    echo "Step 4b-apply: corrected, normalized single cells (one plate/process at a time)"
+    echo "======================================"
 
-    if [ "$exit_code" -ne 0 ]; then
-        echo "Single-cell feature selection FAILED for plate: ${plate_id} (exit code $exit_code)"
-        failed_plates+=("single_cell_feature_select:${plate_id}")
-    else
-        echo "Single-cell feature selection done for plate: ${plate_id}"
-    fi
-done
+    variant="${VARIANT:-corrected}"
+    for plate_id in "${plate_ids[@]}"; do
+        plate_key="${plate_id// /_}"
+        echo ">>> Single-cell apply for ${plate_id}"
+        STAGE="apply" PLATE_ID="$plate_key" OVERWRITE="$overwrite" VARIANT="$variant" python nbconverted/4b.single_cell_correct.py
+        exit_code=$?
 
-conda deactivate
+        if [ "$exit_code" -ne 0 ]; then
+            echo "Single-cell apply FAILED for plate: ${plate_id} (exit code $exit_code)"
+            failed_plates+=("single_cell_apply:${plate_id}")
+        else
+            echo "Single-cell apply done for plate: ${plate_id}"
+        fi
+    done
+fi  # single-cell steps
+
+deactivate
 
 echo "======================================"
 echo "Pipeline finished."
