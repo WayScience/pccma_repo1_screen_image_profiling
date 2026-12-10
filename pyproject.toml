@@ -11,7 +11,7 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.16.1",
     "scikit-learn==1.7.2",
-    "pyarrow==20.0.0",
+    "pyarrow==22.0.0",   # cosmicqc 1.1.0 needs pyarrow 22
     "openpyxl>=3.1",
     "pyyaml>=6",   # each screen's screen_config_<cell line>.yaml
     # notebooks and papermill-driven QC
@@ -27,7 +27,7 @@ dev = ["pytest>=8"]
 # conversion and cell-level QC (steps 0-2)
 upstream = [
     "cytotable",
-    "cosmicqc>=0.1.0",
+    "cosmicqc==1.1.0",   # the QC notebooks use label_outliers(export_as_annotations=...), added in 1.1.0
     "cytodataframe>0.0.17",
     "dask[dataframe]",
     "duckdb",
