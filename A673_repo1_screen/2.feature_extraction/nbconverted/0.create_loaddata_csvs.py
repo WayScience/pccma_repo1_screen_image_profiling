@@ -7,7 +7,7 @@
 
 # ## Import libraries
 
-# In[ ]:
+# In[1]:
 
 
 import argparse
@@ -33,7 +33,7 @@ except NameError:
 
 # ## Set helper functions
 
-# In[ ]:
+# In[2]:
 
 
 # Set expected values for validation for generating manifest of row batches
@@ -55,7 +55,9 @@ def plate_name_from_csv(path: pathlib.Path) -> str:
     return name[: -len(suffix)] if name.endswith(suffix) else name
 
 
-def create_row_batch_manifest(csv_paths: List[pathlib.Path], output_path: pathlib.Path) -> pd.DataFrame:
+def create_row_batch_manifest(
+    csv_paths: List[pathlib.Path], output_path: pathlib.Path
+) -> pd.DataFrame:
     """Create a manifest CSV file that splits plates into batches per well-row for HPC processing.
 
     Args:
@@ -158,7 +160,7 @@ def find_illum_directory(plate_name: str, illum_directories: List[pathlib.Path])
 
 # ## Set paths
 
-# In[ ]:
+# In[3]:
 
 
 parser = argparse.ArgumentParser(
@@ -232,7 +234,7 @@ print(
 
 # ## Create LoadData CSVs with illumination functions for all data
 
-# In[ ]:
+# In[4]:
 
 
 # Define the one config path to use

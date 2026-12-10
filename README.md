@@ -6,14 +6,16 @@ This repository holds all of the pipelines and workflows for image analysis and 
 
 The environments are in the [environments](./environments/) folder.
 
-- **Preprocessing (uv):** used for profile processing (`3.process_features`) of new screens. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then create or update it from the lock file and activate it:
+- **Preprocessing (uv):** used for profile processing (`3.process_features`) of new screens.
+  Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then create or update it from the lock file and activate it:
 
   ```bash
   uv sync --locked --project environments/preprocessing
   source environments/preprocessing/.venv/bin/activate
   ```
 
-- **Preprocessing (conda, `preprocessing_env.yml`):** the original environment (`pccma_repo1_preprocessing_env`) that CHP-134 and SK-N-AS were processed with. Their `3.process_features` scripts still activate it and are kept as they were run.
+- **Preprocessing (conda, `preprocessing_env.yml`):** the original environment (`pccma_repo1_preprocessing_env`) that CHP-134 and SK-N-AS were processed with.
+  Their `3.process_features` scripts still activate it and are kept as they were run.
 
   How it differs from the uv environment:
 

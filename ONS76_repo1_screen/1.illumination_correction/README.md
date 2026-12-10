@@ -4,13 +4,16 @@ This module calculates one illumination correction function per channel per plat
 
 ## Pipeline
 
-This module uses the shared [`illum_single_brightfield.cppipe`](../../shared_ic_pipeline/illum_single_brightfield.cppipe) pipeline (5 Cell Painting channels plus one brightfield). See the [shared pipeline README](../../shared_ic_pipeline/README.md) for what it does, its quality control, and its limitations.
+This module uses the shared [`illum_single_brightfield.cppipe`](../../shared_ic_pipeline/illum_single_brightfield.cppipe) pipeline (5 Cell Painting channels plus one brightfield).
+See the [shared pipeline README](../../shared_ic_pipeline/README.md) for what it does, its quality control, and its limitations.
 
-This screen images three brightfield planes (`Brightfield high`, `+5 z-stack`, `-5 z-stack`). Only the middle plane (`Brightfield high`) is used, set in [`load_data_config/config.yml`](./load_data_config/config.yml).
+This screen images three brightfield planes (`Brightfield high`, `+5 z-stack`, `-5 z-stack`).
+Only the middle plane (`Brightfield high`) is used, set in [`load_data_config/config.yml`](./load_data_config/config.yml).
 
 ## Data
 
-- **Raw images on Alpine:** `/pl/active/koala/ALSF_screen_data/ONS76_repo1_screen` (27 plates). Each plate folder holds an `Images/` folder with its `Index.xml`.
+- **Raw images on Alpine:** `/pl/active/koala/ALSF_screen_data/ONS76_repo1_screen` (27 plates).
+  Each plate folder holds an `Images/` folder with its `Index.xml`.
 - All 27 plates are complete (3,456 image sets each).
 
 ## Files
@@ -27,7 +30,8 @@ Outputs go to `illum_directory/<plate>/` (`<plate>_Illum<Channel>.npy` per chann
 
 ## Run on Alpine
 
-1. **Environment (once).** The CellProfiler environment (`pccma_repo1_cp_env`) needs CP_Parallel. It is listed in `environments/cellprofiler_env.yml`, but on Alpine `mamba env update` did not install it, so pip install it into the environment from an `acompile` session (internet is needed for the GitHub install):
+1. **Environment (once):** the CellProfiler environment (`pccma_repo1_cp_env`) needs CP_Parallel.
+   It is listed in `environments/cellprofiler_env.yml`, but on Alpine `mamba env update` did not install it, so pip install it into the environment from an `acompile` session (internet is needed for the GitHub install):
 
    ```bash
    module load miniforge
@@ -42,7 +46,8 @@ Outputs go to `illum_directory/<plate>/` (`<plate>_Illum<Channel>.npy` per chann
    sbatch cp_illum_correction_hpc_parent_test.sh            # or pass a plate, e.g. BR00152060
    ```
 
-   When the child job ends, a follow-up job writes its `sacct`/`seff` results to `ic_resource_test_<plate>.txt`. Use it to adjust `--mem`/`--time` in `cp_illum_correction_hpc_child.sh`.
+   When the child job ends, a follow-up job writes its `sacct`/`seff` results to `ic_resource_test_<plate>.txt`.
+   Use it to adjust `--mem`/`--time` in `cp_illum_correction_hpc_child.sh`.
 
 3. **Run all plates:**
 
@@ -50,4 +55,5 @@ Outputs go to `illum_directory/<plate>/` (`<plate>_Illum<Channel>.npy` per chann
    sbatch cp_illum_correction_hpc_parent.sh
    ```
 
-If CellProfiler fails for a plate, or any of its 6 IC functions are missing afterwards (CellProfiler can exit without an error when saving fails), its child job exits with an error, so it shows as `FAILED` in `sacct`. See `logs/` for the CellProfiler output.
+If CellProfiler fails for a plate, or any of its 6 IC functions are missing afterwards (CellProfiler can exit without an error when saving fails), its child job exits with an error, so it shows as `FAILED` in `sacct`.
+See `logs/` for the CellProfiler output.

@@ -7,7 +7,7 @@
 
 # ## Import libraries
 
-# In[ ]:
+# In[1]:
 
 
 import argparse
@@ -27,7 +27,7 @@ except NameError:
 
 # ## Set paths and variables
 
-# In[ ]:
+# In[2]:
 
 
 #  directory where loaddata CSVs are located within the folder
@@ -97,7 +97,7 @@ output_dir.mkdir(exist_ok=True)
 
 # ## Create dictionary to process data
 
-# In[ ]:
+# In[3]:
 
 
 # Extract name from LoadData CSV path (drop loaddata suffix to avoid issues getting plate name)
