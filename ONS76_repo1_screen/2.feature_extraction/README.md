@@ -53,7 +53,7 @@ Outputs go to `sqlite_outputs/<plate>/row_<A–P>/`:
 - `alsf_morphology_features.sqlite`
 - `NucleiOutlines_*.tiff` and `CellsOutlines_*.tiff`
 
-CellProfiler logs are in `logs/`.
+CellProfiler logs are in `logs/`, one per row batch (`<plate>_analysis_<row batch>_run.log`).
 
 The manifest gives each row batch a status:
 

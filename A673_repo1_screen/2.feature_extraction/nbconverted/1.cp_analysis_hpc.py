@@ -82,8 +82,10 @@ else:
     last_image_set = None
     batch_label = None
 
-# set the run type for the parallelization
-run_name = "analysis"
+# set the run type for the parallelization; include the row batch so each row job
+# writes its own CellProfiler log (cp_parallel names logs <plate>_<run_name>_run.log
+# and overwrites them, so row jobs for the same plate would replace each other's logs)
+run_name = f"analysis_{batch_label}" if batch_label else "analysis"
 
 # set path for CellProfiler pipeline
 path_to_pipeline = pathlib.Path("./pipeline/analysis_A673.cppipe").resolve(
