@@ -22,7 +22,7 @@ For each channel:
 ## Quality control
 
 - Images are only flagged for saturation (`PercentMaximal` above 1% in any of the 5 Cell Painting channels).
-  Flagged image sets are skipped, so they are not included in the IC functions.
+  Flagged image sets are skipped, so they are not included in the IC functions, except for the last image set of the plate (see [below](#last-image-set-is-never-skipped)).
 
 ## Last image set is never skipped
 

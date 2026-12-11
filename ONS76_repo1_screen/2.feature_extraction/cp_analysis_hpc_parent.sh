@@ -7,6 +7,15 @@
 #SBATCH --time=15:00
 #SBATCH --output=cp_parent-%j.out
 
+# Submits one child job per ready row batch.
+# Safe to rerun: batches that already finished (batch_complete.txt in their output folder) or that
+# are still queued/running are skipped, so a rerun only submits batches that failed or never ran.
+# Run ./check_batch_status.sh first to see which batches those are.
+
+# job names start with the screen so batches from screens with the same plate names
+# (e.g., Assay_Plate_1_1) are not mistaken for each other in the queue
+job_prefix="ONS76_fe"
+
 # activate cellprofiler environment
 module load miniforge
 conda init bash
@@ -25,16 +34,33 @@ if [ ! -f "$row_batch_manifest" ]; then
     exit 1
 fi
 
-ready_batches=$(awk -F, 'NR > 1 && $10 == "ready" { count++ } END { print count + 0 }' "$row_batch_manifest")
-skipped_batches=$(awk -F, 'NR > 1 && $10 != "ready" { count++ } END { print count + 0 }' "$row_batch_manifest")
+# job names already in the queue (pending or running), to avoid submitting a batch twice
+queued_jobs=$(squeue -u "$USER" -h -o "%j")
 
-echo "Ready row batches: $ready_batches"
-echo "Skipped or warning row batches: $skipped_batches"
+submitted=0
+already_complete=0
+already_queued=0
+not_ready=0
+failed_submissions=()
 
-# loop over each ready row batch and submit child jobs
-tail -n +2 "$row_batch_manifest" | while IFS=, read -r plate row batch_label loaddata_file first_image_set last_image_set image_set_count well_count is_contiguous status message; do
+# loop over each row batch and submit child jobs
+# (process substitution keeps the counters in this shell, unlike piping into the loop)
+while IFS=, read -r plate row batch_label loaddata_file first_image_set last_image_set image_set_count well_count is_contiguous status message; do
     if [ "$status" != "ready" ]; then
         echo "Skipping ${plate} ${batch_label}: ${status} ${message}"
+        not_ready=$((not_ready + 1))
+        continue
+    fi
+
+    if [ -f "sqlite_outputs/${plate}/${batch_label}/batch_complete.txt" ]; then
+        already_complete=$((already_complete + 1))
+        continue
+    fi
+
+    job_name="${job_prefix}_${plate}_${batch_label}"
+    if grep -Fxq "$job_name" <<< "$queued_jobs"; then
+        echo "Skipping ${plate} ${batch_label}: already queued or running"
+        already_queued=$((already_queued + 1))
         continue
     fi
 
@@ -44,10 +70,27 @@ tail -n +2 "$row_batch_manifest" | while IFS=, read -r plate row batch_label loa
         sleep 1s
         number_of_jobs=$(squeue -u "$USER" | wc -l)
     done
+
     echo "Submitting ${plate} ${batch_label}: image sets ${first_image_set}-${last_image_set} (${image_set_count} image sets, ${well_count} wells)"
-    sbatch cp_analysis_hpc_child.sh "$loaddata_file" "$first_image_set" "$last_image_set" "$batch_label"
-done
+    if sbatch --job-name="$job_name" cp_analysis_hpc_child.sh "$loaddata_file" "$first_image_set" "$last_image_set" "$batch_label"; then
+        submitted=$((submitted + 1))
+    else
+        echo "ERROR: sbatch failed for ${plate} ${batch_label}"
+        failed_submissions+=("${plate} ${batch_label}")
+    fi
+done < <(tail -n +2 "$row_batch_manifest")
 
 conda deactivate
+
+echo "Submitted: ${submitted}"
+echo "Already complete (skipped): ${already_complete}"
+echo "Already queued or running (skipped): ${already_queued}"
+echo "Not ready in manifest (skipped): ${not_ready}"
+
+if [ "${#failed_submissions[@]}" -gt 0 ]; then
+    echo "FAILED to submit ${#failed_submissions[@]} batch(es); rerun this script to submit them:"
+    printf '  %s\n' "${failed_submissions[@]}"
+    exit 1
+fi
 
 echo "All CellProfiler jobs submitted!"

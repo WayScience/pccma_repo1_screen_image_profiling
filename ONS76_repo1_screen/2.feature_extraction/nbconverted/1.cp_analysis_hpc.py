@@ -137,6 +137,31 @@ pprint.pprint(plate_info_dictionary, indent=4)
 # In[ ]:
 
 
+# skip this batch if an earlier run already finished it (the marker file is only written
+# after every check below passes), so rerunning the parent script only redoes unfinished batches
+complete_marker = path_to_output / "batch_complete.txt"
+if complete_marker.exists():
+    print(
+        f"Batch already complete, skipping: {path_to_output} "
+        f"({complete_marker.read_text().strip()})"
+    )
+    raise SystemExit(0)
+
+# remove files left by an earlier run that failed or timed out (e.g., a partial SQLite file),
+# because the pipeline never overwrites existing outputs, so a rerun would fail on them
+# (only files directly in this batch's folder are removed, never other batches' folders)
+leftover_files = (
+    [file for file in path_to_output.iterdir() if file.is_file()]
+    if path_to_output.exists()
+    else []
+)
+if leftover_files:
+    print(
+        f"Removing {len(leftover_files)} file(s) from an earlier unfinished run in {path_to_output}"
+    )
+    for leftover_file in leftover_files:
+        leftover_file.unlink()
+
 results = cp_parallel.run_parallel(
     plate_info_dictionary=plate_info_dictionary,
     run_name=run_name,
@@ -163,4 +188,7 @@ with sqlite3.connect(sqlite_file) as connection:
 if image_rows == 0:
     raise SystemExit(f"SQLite file has no image rows: {sqlite_file}; see ./logs")
 print(f"SQLite file saved with {image_rows} image sets: {sqlite_file}")
+
+# mark the batch as complete so reruns skip it and check_batch_status.sh reports it as done
+complete_marker.write_text(f"{image_rows} image sets\n")
 

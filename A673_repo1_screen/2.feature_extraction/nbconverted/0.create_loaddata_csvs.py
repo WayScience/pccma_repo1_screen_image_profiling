@@ -212,6 +212,9 @@ else:
 illum_directories = [illum_directory, koala_illum_directory]
 print(f"Looking for IC functions in: {[str(d) for d in illum_directories]}")
 row_batch_manifest_path = pathlib.Path("./row_batch_manifest.csv").absolute()
+# remove the manifest from any earlier run so a failed run below can never leave
+# stale row batches behind for the parent script to submit
+row_batch_manifest_path.unlink(missing_ok=True)
 
 # Recursively find Images folders and print how many plates we are working with
 images_folders = []
@@ -241,6 +244,8 @@ print(
 config_path = config_dir_path / "config.yml"
 # Initialize list to keep track of generated CSV paths for manifest creation
 csv_paths = []
+# keep track of plates that could not be processed, so the run stops before writing the manifest
+plate_errors = []
 
 
 # Iterate over every discovered plate folder, including nested reimaged-data plates
@@ -251,6 +256,7 @@ for subfolder in plate_folders:
     xml_file = images_dir / "Index.xml"
     if not xml_file.exists():
         print(f"Skipping {subfolder} (no Index XML found)")
+        plate_errors.append(f"{subfolder}: no Index XML found")
         continue
     print(f"Processing {subfolder} with Index XML: {xml_file.name}")
 
@@ -278,6 +284,9 @@ for subfolder in plate_folders:
     if plate_id_in_xml and plate_id_in_xml != plate_name:
         print(
             f"Skipping {subfolder} (PlateID mismatch: {plate_id_in_xml} != {plate_name})"
+        )
+        plate_errors.append(
+            f"{subfolder}: PlateID mismatch ({plate_id_in_xml} != {plate_name})"
         )
         continue
 
@@ -334,7 +343,19 @@ for subfolder in plate_folders:
 
     except Exception as e:
         print(f"Error reading CSV for {plate_name}: {e}")
+        plate_errors.append(f"{plate_name}: could not read LoadData CSV ({e})")
 
-if csv_paths:
-    create_row_batch_manifest(csv_paths, row_batch_manifest_path)
+# stop with an error (no manifest written, so the parent script submits nothing) if any plate
+# failed or no LoadData CSVs were created
+if plate_errors:
+    raise SystemExit(
+        f"{len(plate_errors)} plate(s) could not be processed; no row batch manifest written:\n"
+        + "\n".join(plate_errors)
+    )
+if not csv_paths:
+    raise SystemExit(
+        f"No LoadData CSVs were created from {index_directory}; no row batch manifest written"
+    )
+
+create_row_batch_manifest(csv_paths, row_batch_manifest_path)
 
