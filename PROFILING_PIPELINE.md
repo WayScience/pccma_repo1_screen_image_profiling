@@ -156,10 +156,11 @@ Feature selection uses every cell without pooling them:
 | Stage | What happens | Output |
 |---|---|---|
 | `correct_normalize_summarize` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate exact statistics: cell count, per-feature sum and NaN count, the cross-product matrix, value counts of discrete-looking features | one `.pkl` per plate |
-| `feature_select` (screen) | Add the plates' statistics (exact), then run in order: `drop_na_columns` (any NaN), default `blocklist`, `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01), `variance_threshold` (`min_variance` 1e-6), `correlation_threshold` (0.9) using pycytominer's own functions; the correlation filter runs on a small stand-in data frame with exactly the screen's correlation matrix | selected-features JSON |
+| `feature_select` (screen) | Add up the plates' statistics, then run in order: `drop_na_columns` (any missing value), `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01), the default `blocklist`, `variance_threshold` (`min_variance` 1e-6), `correlation_threshold` (0.9). The first two are computed from the statistics; the last three are `pycytominer.feature_select`, run on a small table whose features have the same variances and correlations as over all cells | selected-features JSON |
 | `correct_normalize_write` (per plate) | Read only the selected features, correct and normalize the cells the same way, write float32 (metadata columns kept) | one parquet per plate |
 
-Validated: on a synthetic matrix with missing values, dominant values, discrete features, near-constant features and correlated duplicates, split over three "plates", this gives exactly the same features as `pycytominer.feature_select` on the pooled matrix.
+This selects the same features as `pycytominer.feature_select` on a table of all cells, except that of two features that are exact copies of each other, either one may be kept.
+It was checked on made-up cells (`tests/test_single_cell.py`) and, using the wells of the bulk profiles in place of cells, on all ~2,580 features of both screens.
 
 ## Checks
 

@@ -42,8 +42,8 @@ def config(tmp_path, monkeypatch):
 
 def test_cells_are_corrected_then_normalized(config, tmp_path):
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name)
-    single_cell_utils.write_plate(tmp_path / "P1_annotated.parquet", tables, ["Cells_A"], tmp_path / "corrected.parquet",
-                                  operations=[correct_cells, normalize_cells])
+    single_cell_utils.write_plate(tmp_path / "P1_annotated.parquet", tables, ["Cells_A"],
+                                  [correct_cells, normalize_cells], tmp_path / "corrected.parquet")
     corrected = pd.read_parquet(tmp_path / "corrected.parquet")
     # (value + shift - effect - plate median) / plate scale
     expected = [
@@ -88,9 +88,10 @@ def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold
         operation=["drop_na_columns", "blocklist", "frequency_threshold", "variance_threshold", "correlation_threshold"],
     )
     plates = [cells[:1000], cells[1000:2000], cells[2000:]]
-    statistics = [single_cell_utils.accumulate_statistics(plate.to_numpy(), features) for plate in plates]
-    result = single_cell_utils.select_from_statistics(
-        single_cell_utils.combine_statistics(statistics), unique_cut=0.001, correlation_threshold=correlation_threshold)
+    statistics = [single_cell_utils.summarize_cells(plate.to_numpy(), features) for plate in plates]
+    result = single_cell_utils.select_features(
+        single_cell_utils.combine_statistics(statistics),
+        freq_cut=0.05, unique_cut=0.001, min_variance=1e-6, correlation_threshold=correlation_threshold)
 
     assert result["selected"] == list(expected.columns)
     assert len(result["selected"]) == (4 if correlation_threshold == 0.9 else 3)

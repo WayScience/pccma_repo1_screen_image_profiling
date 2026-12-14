@@ -75,14 +75,14 @@ def summarize_cells(config: ScreenConfig, operations: list) -> None:
     """Per plate: run ``operations`` on every cell, for all variant features, and save statistics of the cells (no cells)."""
     variant = _variant()
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name, variant)
-    features = tables["features"]["variant_features"]
+    features = tables["features"]
 
     def process(annotated_path, output_path):
-        stats = single_cell_utils.plate_statistics(annotated_path, tables, features, operations, scratch_dir=os.environ.get("SCRATCH_DIR"))
+        stats = single_cell_utils.summarize_plate(annotated_path, tables, features, operations, scratch_dir=os.environ.get("SCRATCH_DIR"))
         partial = output_path.with_name(output_path.name + ".partial")
         partial.write_bytes(pickle.dumps(stats))
         partial.replace(output_path)
-        return stats["n"]
+        return stats["n_cells"]
 
     _run_per_plate(config, "correct_normalize_summarize", variant, tables, features, operations, "stats.pkl", process)
 
@@ -96,16 +96,13 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     if missing:
         raise FileNotFoundError(f"no statistics for {len(missing)} of {len(files)} plates: {missing[:5]}; run the correct_normalize_summarize step first")
     stats = single_cell_utils.combine_statistics([pickle.loads(f.read_bytes()) for f in files.values()])
-    print(f"{stats['n']:,} cells x {len(stats['features'])} features from {len(files)} plates")
-    if stats["inconsistent_discrete"]:
-        print(f"warning: {len(stats['inconsistent_discrete'])} features looked discrete on some plates only: "
-              f"{stats['inconsistent_discrete'][:5]}")
+    print(f"{stats['n_cells']:,} cells x {len(stats['features'])} features from {len(files)} plates")
     settings = dict(config.single_cell_parameters)
-    result = single_cell_utils.select_from_statistics(stats, **settings)
+    result = single_cell_utils.select_features(stats, **settings)
     print(f"selected {len(result['selected'])} of {len(stats['features'])} features; dropped by step: {result['dropped']}")
     output_file = _selected_features_file(config, variant)
     output_file.write_text(json.dumps({"selected": result["selected"], "dropped_by_step": result["dropped"], "parameters": settings,
-                                       "n_cells": result["n_cells"], "plates": list(files)}, indent=1))
+                                       "n_cells": stats["n_cells"], "plates": list(files)}, indent=1))
     print(f"saved {output_file}")
     return output_file
 
@@ -120,7 +117,7 @@ def write_cells(config: ScreenConfig, operations: list) -> None:
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name, variant)
 
     def process(annotated_path, output_path):
-        return single_cell_utils.write_plate(annotated_path, tables, features, output_path, operations,
+        return single_cell_utils.write_plate(annotated_path, tables, features, operations, output_path,
                                              scratch_dir=os.environ.get("SCRATCH_DIR"))
 
     _run_per_plate(config, "correct_normalize_write", variant, tables, features, operations, "feature_selected.parquet", process)

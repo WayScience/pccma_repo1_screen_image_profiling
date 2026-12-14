@@ -312,7 +312,7 @@ def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
         counted.add(plate.replace(" ", "_"))
         print(f"{plate}: {int(counts['n_cells'].sum()):,} cells, {len(counts)} wells ({time.time() - t0:.0f}s)")
 
-    kept = existing[~_plate_key(existing[PLATE_COLUMN]).isin(counted)]
+    kept = existing[~bulk_utils.plate_key(existing[PLATE_COLUMN]).isin(counted)]
     if len(kept):
         print(f"kept the earlier counts of {kept[PLATE_COLUMN].nunique()} plates without an annotated profile here")
         parts.insert(0, kept)
@@ -373,11 +373,6 @@ def _with_values(frame: pd.DataFrame, features: list, values: np.ndarray) -> pd.
     """The frame's metadata columns plus ``values`` (n wells x n features) as the feature columns."""
     meta = [c for c in frame.columns if c not in set(infer_cp_features(frame))]
     return pd.concat([frame[meta].reset_index(drop=True), pd.DataFrame(values, columns=features)], axis=1)
-
-
-def _plate_key(plates: pd.Series) -> pd.Series:
-    """Plate names with spaces replaced by underscores (the pooled table does the same to the per-plate files' names)."""
-    return plates.astype(str).str.replace(" ", "_")
 
 
 def pool_plates(config: ScreenConfig) -> PooledProfiles:
@@ -461,9 +456,9 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
 
     # step 7: the cell-count effect and the position map (one amplitude per layout)
     counts = pd.read_csv(out_dir / f"{screen_name}_well_cell_counts.csv")   # from the counts step
-    counts[PLATE_COLUMN] = _plate_key(counts[PLATE_COLUMN])
+    counts[PLATE_COLUMN] = bulk_utils.plate_key(counts[PLATE_COLUMN])
     counts = counts.drop_duplicates([PLATE_COLUMN, WELL_COLUMN]).set_index([PLATE_COLUMN, WELL_COLUMN])["n_cells"]
-    idx = pd.MultiIndex.from_arrays([_plate_key(profiles[PLATE_COLUMN]), profiles[WELL_COLUMN]])
+    idx = pd.MultiIndex.from_arrays([bulk_utils.plate_key(profiles[PLATE_COLUMN]), profiles[WELL_COLUMN]])
     n_cells = counts.reindex(idx).to_numpy(dtype=float)
     print(f"wells with a cell count: {int(np.isfinite(n_cells).sum())} of {len(n_cells)}")
     assert np.isfinite(n_cells).mean() > 0.99, "cell counts missing for more than 1% of wells"

@@ -1,376 +1,396 @@
-"""Apply the well-level corrections and plate normalization to single cells.
+"""Correct and normalize single cells, and select features over every cell of a screen.
 
-The tables are written by the bulk steps `correct`, `normalize` and `feature_select` (see bulk_pipeline) to `data/bulk_profiles/`:
+For a cell in well w of plate p, with value x in the annotated (quality-controlled) profile:
 
-    <screen>_correction_well_shift.parquet            per (plate, well): shift added by the DMSO alignment + match
-    <screen>_correction_well_effects.parquet          per (plate, well): cell-count + position effect to subtract
-    <screen>_correction_plate_scale_corrected.parquet per plate: median and scale (1.4826 x MAD) of corrected DMSO wells
-    <screen>_correction_plate_scale_base.parquet      same, for the base set (no cell-count / position effects)
-    <screen>_correction_features.json                 variant features (those that vary in every plate's controls), layouts
+    corrected  = x + shift[p, w] - effects[p, w]          `correct_cells`
+    normalized = (corrected - median[p]) / scale[p]       `normalize_cells`
 
-For a cell in well w of plate p, with x its value in the annotated (QC-passed) single-cell profile:
+The bulk steps computed these constants (see `load_tables`), and the bulk profiles use the same ones.
 
-    corrected  = x + shift[p, w] - effects[p, w]
-    normalized = (corrected - median[p]) / (scale[p] + 1e-18)
-
-`correct_cells` does the first line and `normalize_cells` the second.
-
-These are the same constants the bulk profiles use, so the median of a well's normalized cells equals that well's
-bulk profile before the inverse normal transform. Single cells get no inverse normal transform.
-
-Feature selection for single cells is independent of the bulk profiles and uses EVERY cell without pooling them:
-while each plate's cells are corrected and normalized (`plate_statistics`), exact sufficient statistics are
-accumulated (cell count, per-feature sum, the cross-product matrix, NaN counts, value counts of the discrete-looking
-features), the plates' statistics are added up, and pycytominer's own filters are then run on
-them (`select_from_statistics`). The cells are then corrected and normalized again, and written with the selected
-features (`write_plate`).
+A screen has too many cells to load at once, so feature selection works in three parts: `summarize_cells` reduces each
+plate to a few statistics, `combine_statistics` adds the plates up, and `select_features` runs pycytominer's filters.
 """
-from __future__ import annotations
-
 import json
 import pathlib
 import tempfile
-import time
-from typing import Sequence
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pycytominer.cyto_utils import get_blocklist_features
-from pycytominer.operations import correlation_threshold as correlation_filter
+from pycytominer import feature_select
 from pycytominer.operations.transform import RobustMAD
 
-PLATE = "Metadata_Plate"
-WELL = "Metadata_Well"
-FEATURE_PREFIXES = ("Cells_", "Cytoplasm_", "Nuclei_")
+from .bulk_utils import PLATE_COLUMN, WELL_COLUMN, plate_key
 
+FEATURES_PER_READ = 50       # features read and processed at a time
+CELLS_PER_WRITE = 100_000    # cells written at a time (one parquet row group)
+
+
+# ---- correct and normalize ----
 
 def load_tables(tables_dir: pathlib.Path, screen_name: str, variant: str = "corrected") -> dict:
-    """Read the correction tables. ``variant`` is "corrected" (main set) or "base" (no cell-count/position effects)."""
-    tables_dir = pathlib.Path(tables_dir)
-    features = json.loads((tables_dir / f"{screen_name}_correction_features.json").read_text())
-    shift = pd.read_parquet(tables_dir / f"{screen_name}_correction_well_shift.parquet")
-    offsets = shift.set_index([PLATE, WELL])
+    """Read the correction and normalization constants that the bulk steps saved.
+
+    Parameters
+    ----------
+    tables_dir : pathlib.Path
+        The folder with the ``<screen_name>_correction_*`` files (`bulk_dir` in the configuration).
+    screen_name : str
+        The start of those files' names.
+    variant : str
+        "corrected" for the main set, "base" to leave the cell-count and position effects in.
+
+    Returns
+    -------
+    dict
+        ``features``: the features that vary in the controls of every plate.
+        ``offsets``: the amount to add to a cell's value, one row per (plate, well), one column per feature.
+        ``scale``: each plate's DMSO median and scale (1.4826 x MAD), one row per (plate, "median" or "scale").
+    """
+    start = f"{tables_dir}/{screen_name}_correction"
+    well = [PLATE_COLUMN, WELL_COLUMN]
+    offsets = pd.read_parquet(f"{start}_well_shift.parquet").set_index(well)
     if variant == "corrected":
-        effects = pd.read_parquet(tables_dir / f"{screen_name}_correction_well_effects.parquet").set_index([PLATE, WELL])
-        offsets = offsets - effects   # the amount added to a cell's value
-    scale = pd.read_parquet(tables_dir / f"{screen_name}_correction_plate_scale_{variant}.parquet")
-    return {"features": features, "offsets": offsets, "scale": scale.set_index([PLATE, "statistic"])}
-
-
-def plate_key(plates: pd.Series) -> pd.Series:
-    """Plate names the way the pooled bulk table has them (spaces replaced by underscores)."""
-    return plates.astype(str).str.replace(" ", "_")
+        offsets = offsets - pd.read_parquet(f"{start}_well_effects.parquet").set_index(well)
+    scale = pd.read_parquet(f"{start}_plate_scale_{variant}.parquet").set_index([PLATE_COLUMN, "statistic"])
+    features = json.loads(pathlib.Path(f"{start}_features.json").read_text())["variant_features"]
+    return {"features": features, "offsets": offsets, "scale": scale}
 
 
 def correct_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
-    """Correct: add each cell's well shift and subtract its well's cell-count and position effects."""
+    """Add the shift of each cell's well and subtract the well's cell-count and position effects.
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Cells x features.
+    constants : dict
+        ``offsets``: the amount to add (shift - effects), an array of the same shape as ``values``.
+
+    Returns
+    -------
+    pd.DataFrame
+        The corrected values.
+    """
     return values + constants["offsets"]
 
 
 def normalize_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
-    """Normalize: subtract the plate's DMSO median and divide by its scale (1.4826 x MAD), with pycytominer's ``RobustMAD``."""
-    scaler = RobustMAD()
-    scaler.median, scaler.mad = constants["median"], constants["scale"]
-    return scaler.transform(values)
+    """Subtract the plate's DMSO median and divide by the plate's DMSO scale, with pycytominer's ``RobustMAD``.
 
+    ``pycytominer.normalize`` would compute the median and scale from the cells it is given. Here they are the ones of the
+    plate's DMSO wells in the bulk profiles, so they are handed to the transform that ``normalize`` uses.
 
-def _process_plate(annotated_path, tables, features, operations, block_size, log, with_metadata=True):
-    """Return (metadata Arrow table or None, plate name, kept row indices, generator of processed blocks).
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Cells x features, all from one plate.
+    constants : dict
+        ``median`` and ``scale``: one value per feature.
 
-    Reads the plate and well columns, and optionally all non-feature columns, once, and the requested features a block at
-    a time (the annotated file has one row group per plate, so rows cannot be streamed; columns can). Each block goes through
-    ``operations`` (`correct_cells`, `normalize_cells`) in the order given. Cells in wells absent from the tables (the empty wells dropped from the bulk profiles) are dropped.
+    Returns
+    -------
+    pd.DataFrame
+        The normalized values.
     """
-    t0 = time.time()
-    pf = pq.ParquetFile(annotated_path)
-    names = pf.schema_arrow.names
-    meta_cols = [n for n in names if not n.startswith(FEATURE_PREFIXES)]
-    missing = [f for f in features if f not in set(names)]
-    if missing:
-        raise KeyError(f"{len(missing)} requested features absent from {annotated_path.name}: {missing[:3]}")
-    features = list(features)
-    ids = pf.read(columns=[PLATE, WELL]).to_pandas()
-    plate_name = str(ids[PLATE].iloc[0])
-    pkey = plate_key(ids[PLATE]).iloc[0]
-    rows = tables["offsets"].index.get_indexer(pd.MultiIndex.from_arrays([plate_key(ids[PLATE]), ids[WELL]]))
-    keep = np.where(rows >= 0)[0]
-    row_of = rows[keep]
-    n_all = len(ids)
-    del ids
-    meta = None
-    if with_metadata:
-        string_cols = [c for c in meta_cols if pa.types.is_string(pf.schema_arrow.field(c).type)]
-        pf_meta = pq.ParquetFile(annotated_path, read_dictionary=string_cols)
-        meta = pf_meta.read(columns=meta_cols).take(pa.array(keep))
-    off = tables["offsets"][features].to_numpy(dtype=np.float32)
-    med = tables["scale"].loc[(pkey, "median"), features]
-    sca = tables["scale"].loc[(pkey, "scale"), features]
-    log(f"  {plate_name}: {n_all:,} cells; {n_all - len(keep):,} in untabled wells dropped; {len(keep):,} kept; "
-        f"{len(features)} features")
-
-    def blocks():
-        for start in range(0, len(features), block_size):
-            cols = features[start:start + block_size]
-            block = pf.read(columns=cols)
-            x = np.column_stack([block.column(c).to_numpy(zero_copy_only=False) for c in cols])
-            del block
-            x = x[keep].astype(np.float64)
-            values = pd.DataFrame(x, columns=cols)
-            constants = {"offsets": off[row_of, start:start + len(cols)], "median": med[cols], "scale": sca[cols]}
-            for operation in operations:
-                values = operation(values, constants)
-            z = values.to_numpy().astype(np.float32)
-            del x, values, constants
-            log(f"    features {start}-{start + len(cols)} done ({time.time() - t0:.0f}s)")
-            yield start, cols, z
-
-    return meta, plate_name, keep, blocks()
+    transform = RobustMAD()
+    transform.median, transform.mad = constants["median"], constants["scale"]
+    return transform.transform(values)
 
 
-ROW_GROUP_ROWS = 100_000   # rows per parquet row group written by write_plate
+def process_plate(annotated_path, tables: dict, features: list, operations: list, matrix_path) -> tuple[np.ndarray, np.ndarray]:
+    """Run the operations on every cell of one plate, a few features at a time.
 
+    The largest plate is about 20 GB, so the result is an array stored in a file (a numpy memory map), not in memory.
 
-def write_plate(
-    annotated_path: pathlib.Path,
-    tables: dict,
-    features: Sequence[str],
-    output_path: pathlib.Path,
-    operations: Sequence,
-    block_size: int = 50,
-    scratch_dir=None,
-    log=print,
-) -> int:
-    """Run ``operations`` on one plate's single cells, write them (metadata + float32 ``features``) and return their number.
+    Parameters
+    ----------
+    annotated_path : pathlib.Path
+        The plate's annotated single-cell profile.
+    tables : dict
+        From `load_tables`.
+    features : list of str
+        The features to process.
+    operations : list of functions
+        `correct_cells` and `normalize_cells`, in the order to run them.
+    matrix_path : pathlib.Path
+        Where to store the array.
 
-    A plate can be ~10 GB (SK-N-AS: ~1.9M cells x ~1,400 float32 features), so the matrix lives in a column-major memory map
-    on ``scratch_dir`` (feature blocks are contiguous writes) and the parquet is written in row groups: memory stays bounded.
-    The file gets its final name only once it is complete, so an interrupted run never leaves a partial file that looks finished.
+    Returns
+    -------
+    matrix : np.ndarray
+        Cells x features, float32.
+    kept : np.ndarray
+        The row numbers of those cells in the annotated profile. Cells in wells without constants (the empty wells that
+        the bulk profiles dropped) are left out.
     """
-    meta, _, keep, blocks = _process_plate(annotated_path, tables, features, operations, block_size, log)
-    features = list(features)
-    n, p = len(keep), len(features)
-    output_path = pathlib.Path(output_path)
-    partial = output_path.with_name(output_path.name + ".partial")
-    with tempfile.TemporaryDirectory(dir=scratch_dir) as tmpdir:
-        out = np.memmap(pathlib.Path(tmpdir) / "matrix.f32", dtype=np.float32, mode="w+", shape=(n, p), order="F")
-        for start, cols, z in blocks:
-            out[:, start:start + len(cols)] = z
-        out.flush()
-        schema = pa.schema(list(meta.schema) + [pa.field(f, pa.float32()) for f in features])
-        with pq.ParquetWriter(partial, schema) as writer:
-            for r0 in range(0, n, ROW_GROUP_ROWS):
-                r1 = min(r0 + ROW_GROUP_ROWS, n)
-                chunk = np.asfortranarray(out[r0:r1])          # (rows, features), each column contiguous
-                arrays = [pa.chunked_array([pa.array(chunk[:, j])]) for j in range(p)]
-                writer.write_table(pa.Table.from_arrays(list(meta.slice(r0, r1 - r0).columns) + arrays, schema=schema))
-        del out
-    partial.replace(output_path)
-    return n
+    annotated = pq.ParquetFile(annotated_path)
+    cells = annotated.read(columns=[PLATE_COLUMN, WELL_COLUMN]).to_pandas()
+    cells[PLATE_COLUMN] = plate_key(cells[PLATE_COLUMN])
+    plate = cells[PLATE_COLUMN].iloc[0]
+
+    offsets_row = tables["offsets"].index.get_indexer(pd.MultiIndex.from_frame(cells[[PLATE_COLUMN, WELL_COLUMN]]))   # -1: not there
+    kept = np.flatnonzero(offsets_row >= 0)
+    offsets = tables["offsets"][features].to_numpy(dtype=np.float32)
+    median = tables["scale"].loc[(plate, "median"), features]
+    scale = tables["scale"].loc[(plate, "scale"), features]
+
+    matrix = np.memmap(matrix_path, dtype=np.float32, mode="w+", shape=(len(kept), len(features)), order="F")
+    for start in range(0, len(features), FEATURES_PER_READ):
+        some = slice(start, start + FEATURES_PER_READ)
+        names = features[some]
+        values = annotated.read(columns=names).select(names).to_pandas().iloc[kept].astype(np.float64)
+        constants = {"offsets": offsets[offsets_row[kept], some], "median": median[names], "scale": scale[names]}
+        for operation in operations:
+            values = operation(values, constants)
+        matrix[:, some] = values
+    return matrix, kept
 
 
-# ------------------------------------------------------------------------------------------------------------------
-# Feature selection on every cell, without pooling the cells
-# ------------------------------------------------------------------------------------------------------------------
+def write_plate(annotated_path, tables: dict, features: list, operations: list, output_path: pathlib.Path, scratch_dir=None) -> int:
+    """Run the operations on every cell of one plate and write the cells, with their metadata, to a parquet file.
 
-TOP_VALUES = 50          # most common values kept for a high-cardinality feature (the frequency filter needs the top two)
-FULL_COUNT_LIMIT = 20_000   # features with at most this many distinct values in a plate keep the exact count of every value
+    Parameters
+    ----------
+    annotated_path, tables, features, operations
+        See `process_plate`.
+    output_path : pathlib.Path
+        The parquet file to write. It gets this name only when it is complete, so an interrupted run leaves no partial
+        file that looks finished.
+    scratch_dir : path, optional
+        Where the temporary array goes (default: the system's temporary folder).
 
-
-def accumulate_statistics(matrix: np.ndarray, features: Sequence[str], chunk_rows: int = 50_000,
-                          probe_rows: int = 20_000, column_block: int = 64) -> dict:
-    """Exact sufficient statistics of one plate's (cells x features) matrix, for `select_from_statistics`.
-
-    The cell count n; per-feature NaN count, sum and the cross-product matrix X'X (NaN treated as 0, those features are dropped by the
-    NaN filter anyway); and, for features that look discrete or zero-inflated (few distinct values, or a value covering
-    more than 1% of a probe of the first rows): the exact count of every value when there are at most FULL_COUNT_LIMIT
-    distinct values, otherwise the number of distinct values and the TOP_VALUES most common values.
-
-    ``matrix`` may be a memory map. Rows are read in chunks, and the discrete-looking columns are copied out
-    ``column_block`` at a time, so a column is never gathered one by one from a row-major file.
+    Returns
+    -------
+    int
+        The number of cells written.
     """
-    features = list(features)
-    n, p = matrix.shape
-    nan_count = np.zeros(p, dtype=np.int64)
-    total = np.zeros(p)
-    cross = np.zeros((p, p))
-    for start in range(0, n, chunk_rows):
-        raw = np.asarray(matrix[start:start + chunk_rows], dtype=np.float32)
-        nan_count += np.isnan(raw).sum(axis=0)
-        chunk = np.nan_to_num(raw, nan=0.0)
-        total += chunk.sum(axis=0, dtype=np.float64)
-        cross += (chunk.T @ chunk).astype(np.float64)
-    probe = np.asarray(matrix[: min(n, probe_rows)], dtype=np.float32)
-    candidates = []
-    for j in range(p):
-        col = probe[:, j]
-        col = col[~np.isnan(col)]
-        if len(col) == 0:
-            continue
-        values, c = np.unique(col, return_counts=True)
-        if len(values) / len(col) < 0.5 or c.max() / len(col) > 0.01:
-            candidates.append(j)
-    exact, top, nunique = {}, {}, {}
-    for b in range(0, len(candidates), column_block):
-        js = candidates[b:b + column_block]
-        block = np.asarray(matrix[:, js], dtype=np.float32)
-        for k, j in enumerate(js):
-            col = block[:, k]
-            values, c = np.unique(col[~np.isnan(col)], return_counts=True)
-            f = features[j]
-            if len(values) <= FULL_COUNT_LIMIT:
-                exact[f] = dict(zip(values.tolist(), c.tolist()))
-            else:
-                order = np.argsort(-c, kind="stable")[:TOP_VALUES]
-                top[f] = dict(zip(values[order].tolist(), c[order].tolist()))
-                nunique[f] = int(len(values))
-    return {"features": features, "n": int(n), "nan_count": nan_count, "sum": total, "cross": cross,
-            "exact_counts": exact, "top_counts": top, "nunique": nunique}
+    schema = pq.read_schema(annotated_path)
+    metadata_columns = [name for name in schema.names if not name.startswith(("Cells_", "Cytoplasm_", "Nuclei_"))]
+    text_columns = [name for name in metadata_columns if pa.types.is_string(schema.field(name).type)]
+    partial_path = output_path.with_name(output_path.name + ".partial")
 
-
-def plate_statistics(annotated_path, tables, features, operations, block_size: int = 50, scratch_dir=None, log=print) -> dict:
-    """Run ``operations`` on one plate's single cells and summarize them: exact statistics of all its cells, per feature.
-
-    The plate's processed matrix is held in a float32 column-major memory map on ``scratch_dir`` (a temporary
-    file, deleted afterwards; about 21 GB for the largest SK-N-AS plate), so memory use stays bounded.
-    """
-    _, plate_name, keep, blocks = _process_plate(annotated_path, tables, features, operations, block_size, log, with_metadata=False)
-    features = list(features)
-    with tempfile.TemporaryDirectory(dir=scratch_dir) as tmpdir:
-        matrix = np.memmap(pathlib.Path(tmpdir) / "matrix.f32", dtype=np.float32, mode="w+", shape=(len(keep), len(features)), order="F")
-        for start, cols, z in blocks:
-            matrix[:, start:start + len(cols)] = z
-        matrix.flush()
-        stats = accumulate_statistics(matrix, features)
+    with tempfile.TemporaryDirectory(dir=scratch_dir) as folder:
+        matrix, kept = process_plate(annotated_path, tables, features, operations, pathlib.Path(folder) / "matrix")
+        # repeated text (plate, well, compound) is kept as categories, which takes far less memory
+        metadata = pq.read_table(annotated_path, columns=metadata_columns, read_dictionary=text_columns).take(kept)
+        output_schema = pa.schema([*metadata.schema, *(pa.field(name, pa.float32()) for name in features)])
+        with pq.ParquetWriter(partial_path, output_schema) as writer:
+            for start in range(0, len(kept), CELLS_PER_WRITE):
+                some = slice(start, start + CELLS_PER_WRITE)
+                columns = [*metadata.slice(start, CELLS_PER_WRITE).columns, *(pa.array(column) for column in matrix[some].T)]
+                writer.write_table(pa.table(columns, schema=output_schema))
         del matrix
-    stats["plate"] = plate_name
-    return stats
+    partial_path.replace(output_path)
+    return len(kept)
 
 
-def combine_statistics(parts: Sequence[dict]) -> dict:
-    """Add up the plates' statistics (exact for n, sums, cross-products and NaN counts).
+# ---- feature selection over every cell ----
 
-    Value counts: a feature that is low-cardinality on every plate it was flagged on keeps exact merged counts; a
-    high-cardinality feature keeps merged top-value counts and the largest / summed per-plate distinct-value counts.
+def summarize_plate(annotated_path, tables: dict, features: list, operations: list, scratch_dir=None) -> dict:
+    """Run the operations on every cell of one plate and return statistics of the cells (see `summarize_cells`).
+
+    Parameters
+    ----------
+    annotated_path, tables, features, operations
+        See `process_plate`.
+    scratch_dir : path, optional
+        Where the temporary array goes (default: the system's temporary folder).
+
+    Returns
+    -------
+    dict
+        The plate's statistics.
     """
-    out = {"features": parts[0]["features"], "n": 0, "nan_count": 0, "sum": 0, "cross": 0,
-           "exact_counts": {}, "top_counts": {}, "nunique_max": {}, "nunique_sum": {}}
-    flagged, high = {}, set()
-    merged_exact, merged_top = {}, {}
-    for part in parts:
-        for key in ("n", "nan_count", "sum", "cross"):
-            out[key] = out[key] + part[key]
-        if part["features"] != out["features"]:
-            raise ValueError(f"the statistics of plate {part.get('plate')} cover other features than those of "
-                             f"{parts[0].get('plate')}; rerun the correct_normalize_summarize step with OVERWRITE=1")
-        exact, top, uniq = part["exact_counts"], part["top_counts"], part["nunique"]
-        for f, d in exact.items():
-            m = merged_exact.setdefault(f, {})
-            for v, c in d.items():
-                m[v] = m.get(v, 0) + c
-            flagged[f] = flagged.get(f, 0) + 1
-        for f, d in top.items():
-            high.add(f)
-            m = merged_top.setdefault(f, {})
-            for v, c in d.items():
-                m[v] = m.get(v, 0) + c
-            flagged[f] = flagged.get(f, 0) + 1
-            out["nunique_max"][f] = max(out["nunique_max"].get(f, 0), uniq[f])
-            out["nunique_sum"][f] = out["nunique_sum"].get(f, 0) + uniq[f]
-    for f, m in merged_exact.items():
-        if f in high:                       # high-cardinality on some plate: use the top counts of that plate's values
-            top = merged_top.setdefault(f, {})
-            for v, c in m.items():
-                top[v] = top.get(v, 0) + c
-            out["nunique_max"][f] = max(out["nunique_max"].get(f, 0), len(m))
-            out["nunique_sum"][f] = out["nunique_sum"].get(f, 0) + len(m)
-        else:
-            out["exact_counts"][f] = m
-    for f, m in merged_top.items():
-        out["top_counts"][f] = dict(sorted(m.items(), key=lambda kv: -kv[1])[:TOP_VALUES * 4])
-    out["inconsistent_discrete"] = sorted(f for f, k in flagged.items() if k != len(parts))
-    out["plates"] = [part.get("plate") for part in parts]
+    with tempfile.TemporaryDirectory(dir=scratch_dir) as folder:
+        matrix, _ = process_plate(annotated_path, tables, features, operations, pathlib.Path(folder) / "matrix")
+        statistics = summarize_cells(matrix, features)
+        del matrix
+    return statistics
+
+
+def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50_000) -> dict:
+    """The statistics of a plate's cells that feature selection needs. Those of several plates can be added up.
+
+    Parameters
+    ----------
+    matrix : np.ndarray
+        Cells x features.
+    features : list of str
+        The names of the columns.
+    cells_per_read : int
+        How many cells to load at a time.
+
+    Returns
+    -------
+    dict
+        ``features``, ``n_cells``, and per feature ``n_missing`` and ``sum``.
+        ``products``: features x features, the sum over cells of one feature times the other. With the sums and the number
+        of cells, it gives every variance and correlation.
+        ``value_counts``: see `count_values`.
+    """
+    n_features = len(features)
+    n_missing, total, products = np.zeros(n_features, dtype=int), np.zeros(n_features), np.zeros((n_features, n_features))
+    for start in range(0, len(matrix), cells_per_read):
+        cells = np.asarray(matrix[start:start + cells_per_read])
+        n_missing += np.isnan(cells).sum(axis=0)
+        cells = np.nan_to_num(cells, nan=0.0)   # a feature with a missing value is dropped later, so its sums do not matter
+        total += cells.sum(axis=0, dtype=np.float64)
+        products += cells.T @ cells
+    return {"features": list(features), "n_cells": len(matrix), "n_missing": n_missing, "sum": total, "products": products,
+            "value_counts": count_values(matrix, features)}
+
+
+def count_values(matrix: np.ndarray, features: list, n_first: int = 20_000, max_distinct: int = 20_000, n_common: int = 50) -> dict:
+    """Count how often each value occurs, for the features with repeated values (the frequency filter needs this).
+
+    Most features are continuous: nearly every cell has its own value, so counting them is slow and tells nothing. A feature
+    is counted only if, in the first ``n_first`` cells, fewer than half the values are distinct or one value makes up more
+    than 1%.
+
+    Parameters
+    ----------
+    matrix : np.ndarray
+        Cells x features.
+    features : list of str
+        The names of the columns.
+    n_first : int
+        How many cells to look at to decide which features to count.
+    max_distinct, n_common : int
+        With more than ``max_distinct`` distinct values, only the ``n_common`` most common ones are kept.
+
+    Returns
+    -------
+    dict
+        Feature -> {``counts``: value -> number of cells (pd.Series), ``n_distinct``: number of distinct values,
+        ``complete``: whether ``counts`` has every value}.
+    """
+    out = {}
+    first_cells = np.asarray(matrix[:n_first])
+    for j, feature in enumerate(features):
+        counts = pd.Series(first_cells[:, j]).value_counts()
+        n_cells = counts.sum()
+        if n_cells == 0 or (len(counts) / n_cells >= 0.5 and counts.iloc[0] / n_cells <= 0.01):
+            continue
+        counts = pd.Series(np.asarray(matrix[:, j])).value_counts()
+        complete = len(counts) <= max_distinct
+        out[feature] = {"counts": counts if complete else counts.head(n_common), "n_distinct": len(counts), "complete": complete}
     return out
 
 
-def _surrogate_with_correlation(corr: np.ndarray, columns: Sequence[str], seed: int = 0) -> pd.DataFrame:
-    """A small data frame whose columns have exactly the correlation matrix ``corr`` (p + 2 rows, zero column means).
+def combine_statistics(plates: list) -> dict:
+    """Add up the statistics of all plates.
 
-    pycytominer's correlation filter only needs the correlation matrix of the features; this lets it run on the
-    statistics of all cells, using its own code, instead of on a pooled copy of the cells.
+    Parameters
+    ----------
+    plates : list of dict
+        From `summarize_cells`, one per plate, for the same features.
+
+    Returns
+    -------
+    dict
+        The same statistics, for all cells. Where a plate's value counts are not complete, ``n_distinct`` is the sum over the
+        plates, which counts a value again for every plate it occurs on.
     """
-    p = corr.shape[0]
-    evals, evecs = np.linalg.eigh((corr + corr.T) / 2)
-    evals = np.clip(evals, 0, None)
-    rng = np.random.default_rng(seed)
-    g = rng.standard_normal((p + 2, p))
-    g = g - g.mean(axis=0)          # orthogonal to the all-ones vector
-    q, _ = np.linalg.qr(g)
-    return pd.DataFrame(q @ (np.sqrt(evals)[:, None] * evecs.T), columns=list(columns))
+    features = plates[0]["features"]
+    if any(plate["features"] != features for plate in plates):
+        raise ValueError("the plates' statistics are for different features; rerun correct_normalize_summarize with OVERWRITE=1")
+    combined = {key: sum(plate[key] for plate in plates) for key in ("n_cells", "n_missing", "sum", "products")}
+
+    value_counts = {}
+    for feature in features:
+        parts = [plate["value_counts"][feature] for plate in plates if feature in plate["value_counts"]]
+        if not parts:
+            continue
+        counts = pd.concat([part["counts"] for part in parts]).groupby(level=0).sum()
+        complete = all(part["complete"] for part in parts)
+        n_distinct = len(counts) if complete else sum(part["n_distinct"] for part in parts)
+        value_counts[feature] = {"counts": counts, "n_distinct": n_distinct, "complete": complete}
+    return {"features": features, **combined, "value_counts": value_counts}
 
 
-def select_from_statistics(stats: dict, freq_cut: float = 0.05, unique_cut: float = 0.01, min_variance: float = 1e-6,
-                           correlation_threshold: float = 0.90) -> dict:
-    """pycytominer's feature_select operations on the statistics of all cells, in the single-cell step's order.
+def has_frequent_value(value_counts: dict, n_cells: int, freq_cut: float, unique_cut: float) -> bool:
+    """pycytominer's ``frequency_threshold`` for one feature, from its value counts instead of its values.
 
-    drop_na_columns -> blocklist -> frequency_threshold -> variance_threshold -> correlation_threshold, each run on the
-    features that survived the previous ones, with pycytominer's own definitions (see the unit test that compares this
-    with ``feature_select`` on a pooled matrix). Returns the surviving features and the number dropped by each step.
+    Parameters
+    ----------
+    value_counts : dict
+        One feature's entry from `count_values` or `combine_statistics`.
+    n_cells : int
+        The number of cells.
+    freq_cut : float
+        Drop the feature if the second most common value / the most common value is below this.
+    unique_cut : float
+        Drop the feature if distinct values / cells is below this.
+
+    Returns
+    -------
+    bool
+        Whether to drop the feature.
     """
-    features = list(stats["features"])
-    n = stats["n"]
-    report = {}
-    # 1 drop_na_columns: a feature with a missing value in any cell
-    na = {f for f, c in zip(features, stats["nan_count"]) if c > 0}
-    features = [f for f in features if f not in na]
-    report["drop_na_columns"] = len(na)
-    # 2 blocklist (pycytominer's default list, matched on feature names)
-    block = set(get_blocklist_features(population_df=pd.DataFrame(columns=features)))
-    features = [f for f in features if f not in block]
-    report["blocklist"] = len(block)
-    # 3 frequency_threshold: second / most common value count below freq_cut, or unique values / cells below unique_cut
-    freq = set()
-    ambiguous = []
-    for f in features:
-        d = stats["exact_counts"].get(f)
-        if d is not None:                   # low-cardinality feature: exact counts of every value
-            c = sorted(d.values(), reverse=True)
-            ratio = 0.0 if len(c) < 2 else c[1] / c[0]
-            if ratio < freq_cut or len(c) / n < unique_cut:
-                freq.add(f)
-            continue
-        d = stats["top_counts"].get(f)
-        if d is None:
-            continue
-        c = sorted(d.values(), reverse=True)  # high-cardinality feature: top counts and distinct-value bounds
-        ratio = 0.0 if len(c) < 2 else c[1] / c[0]
-        too_few = stats["nunique_sum"][f] / n < unique_cut
-        if not too_few and stats["nunique_max"][f] / n < unique_cut:
-            ambiguous.append(f)
-        if ratio < freq_cut or too_few:
-            freq.add(f)
-    features = [f for f in features if f not in freq]
-    report["frequency_threshold"] = len(freq)
-    if ambiguous:
-        report["unique_ratio_ambiguous"] = len(ambiguous)
-    # 4 variance_threshold (sklearn VarianceThreshold: keeps variance > min_variance; population variance)
-    idx = {f: i for i, f in enumerate(stats["features"])}
-    sel = np.array([idx[f] for f in features])
-    mean = stats["sum"][sel] / n
-    var = np.diag(stats["cross"])[sel] / n - mean ** 2
-    low = {f for f, v in zip(features, var) if not v > min_variance}
-    features = [f for f in features if f not in low]
-    report["variance_threshold"] = len(low)
-    # 5 correlation_threshold on the Pearson correlation of all cells
-    sel = np.array([idx[f] for f in features])
-    mean = stats["sum"][sel] / n
-    cov = stats["cross"][np.ix_(sel, sel)] / n - np.outer(mean, mean)
-    sd = np.sqrt(np.diag(cov))
-    corr = cov / np.outer(sd, sd)
-    np.fill_diagonal(corr, 1.0)
-    surrogate = _surrogate_with_correlation(corr, features)
-    drop = set(correlation_filter(population_df=surrogate, features=features, threshold=correlation_threshold))
-    features = [f for f in features if f not in drop]
-    report["correlation_threshold"] = len(drop)
-    return {"selected": features, "dropped": report, "n_cells": int(n)}
+    most_common = value_counts["counts"].nlargest(2)
+    frequency_ratio = most_common.iloc[1] / most_common.iloc[0] if len(most_common) == 2 else 0
+    return frequency_ratio < freq_cut or value_counts["n_distinct"] / n_cells < unique_cut
+
+
+def table_with_same_correlations(statistics: dict) -> pd.DataFrame:
+    """A small table whose features have the same variances and correlations as they have over all cells.
+
+    pycytominer's variance and correlation filters take a table of profiles, but depend only on the variances and
+    correlations. So they give the same answer on this table as on a table of all cells, which would be too large.
+
+    Parameters
+    ----------
+    statistics : dict
+        From `combine_statistics`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Two rows per feature, one column per feature.
+    """
+    n_features = len(statistics["features"])
+    mean = statistics["sum"] / statistics["n_cells"]
+    covariance = statistics["products"] / statistics["n_cells"] - np.outer(mean, mean)
+    sd = np.sqrt(np.diag(covariance).clip(min=0))
+    divisor = np.where(sd > 0, sd, 1)   # a constant feature stays constant
+    correlation = covariance / np.outer(divisor, divisor)
+    np.fill_diagonal(correlation, 1)
+
+    # half.T @ half = n_features * correlation; adding the same rows with the opposite sign makes every mean 0
+    eigenvalues, eigenvectors = np.linalg.eigh(correlation)
+    half = np.sqrt(n_features * eigenvalues.clip(min=0))[:, None] * eigenvectors.T
+    return pd.DataFrame(np.vstack([half, -half]) * sd, columns=statistics["features"])
+
+
+def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_variance: float, correlation_threshold: float) -> dict:
+    """Select features as ``pycytominer.feature_select`` would on a table of all cells.
+
+    The one possible difference: of two features that are exact copies of each other, either one may be kept.
+
+    Parameters
+    ----------
+    statistics : dict
+        From `combine_statistics`.
+    freq_cut, unique_cut, min_variance, correlation_threshold : float
+        pycytominer's cut-offs (`single_cell_parameters` in the configuration).
+
+    Returns
+    -------
+    dict
+        ``selected``: the features to keep. ``dropped``: how many features each filter dropped, in the order they ran.
+    """
+    n_cells, value_counts = statistics["n_cells"], statistics["value_counts"]
+    missing = [feature for feature, n in zip(statistics["features"], statistics["n_missing"]) if n > 0]
+    frequent = [feature for feature in value_counts
+                if feature not in missing and has_frequent_value(value_counts[feature], n_cells, freq_cut, unique_cut)]
+    dropped = {"drop_na_columns": len(missing), "frequency_threshold": len(frequent)}
+
+    table = table_with_same_correlations(statistics).drop(columns=missing + frequent)
+    for operation in ("blocklist", "variance_threshold", "correlation_threshold"):
+        n_before = table.shape[1]
+        table = feature_select(table, features=list(table), operation=operation,
+                               min_variance=min_variance, corr_threshold=correlation_threshold)
+        dropped[operation] = n_before - table.shape[1]
+    return {"selected": list(table), "dropped": dropped}
