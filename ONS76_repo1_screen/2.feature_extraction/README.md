@@ -107,7 +107,8 @@ Don't commit it; the HPC parent script regenerates it on Alpine.
    ```
 
    For each failed or partial batch, it gives the reason from the latest SLURM job for that batch (for example, `TIMEOUT`, `OUT_OF_MEMORY`, or `FAILED` with the exit code) and the files to check.
-   It looks back 30 days by default; to look back further, run `SACCT_START=2026-12-01 ./check_batch_status.sh`.
+   It looks back 30 days by default; to look back further, run `SACCT_START=now-60days ./check_batch_status.sh`.
+   If the SLURM accounting lookup fails, it says so (`ACCOUNTING_UNAVAILABLE`) instead of reporting the batches as having no SLURM record.
    Each child job also writes `MEMLOG` lines to `run_CP_child-<job id>.out` every 10 minutes with the memory used and the outline images saved so far (`grep MEMLOG run_CP_child-<job id>.out`).
 
    To rerun the failed, partial and not started batches, submit the parent script again.

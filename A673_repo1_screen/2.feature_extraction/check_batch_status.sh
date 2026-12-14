@@ -6,7 +6,7 @@
 #   not started      no output folder and not in the queue (e.g., never submitted)
 # For failed/partial batches, the reason comes from the latest SLURM job for that batch (sacct), e.g.,
 # timed out, out of memory, or failed with an exit code, with the files to look at.
-# sacct looks back 30 days by default; to change it: SACCT_START=2026-12-01 ./check_batch_status.sh
+# sacct looks back 30 days by default; to change it: SACCT_START=now-60days ./check_batch_status.sh
 # Failed/partial and not started batches are the ones to rerun: run cp_analysis_hpc_parent.sh again,
 # which only submits those (leftover files from a failed run are removed by the child job before rerunning).
 #
@@ -24,23 +24,44 @@ fi
 # job names in the queue (empty if squeue is not available, e.g., off the cluster)
 queued_jobs=$(squeue -u "$USER" -h -o "%j" 2>/dev/null)
 
-# latest SLURM job per batch job name: "<state>|<elapsed>|<job id>|<exit code>" (empty off the cluster)
+# latest SLURM job per batch job name: "<state>|<elapsed>|<job id>|<exit code>|<submit time>"
+# (sacct's output order is not documented, so the most recent job is picked by submit time)
 declare -A last_job
-while IFS='|' read -r job_name job_id job_state elapsed exit_code; do
-    [[ "$job_name" == "${job_prefix}_"* ]] || continue
-    # sacct lists jobs in submission order, so the last one per name is the most recent
-    last_job["$job_name"]="${job_state%% *}|${elapsed}|${job_id}|${exit_code}"
-done < <(sacct -u "$USER" -X -n -P -S "${SACCT_START:-now-30days}" -o JobName,JobID,State,Elapsed,ExitCode 2>/dev/null)
+sacct_output=$(sacct -u "$USER" -X -n -P -S "${SACCT_START:-now-30days}" \
+    -o JobName,JobID,State,Elapsed,ExitCode,Submit 2>&1)
+sacct_status=$?
+if [ "$sacct_status" -eq 0 ]; then
+    accounting_available=true
+    while IFS='|' read -r job_name job_id job_state elapsed exit_code submit_time; do
+        [[ "$job_name" == "${job_prefix}_"* ]] || continue
+        # submit times are ISO 8601 (YYYY-MM-DDTHH:MM:SS), so a string comparison orders them
+        previous_submit_time=${last_job[$job_name]##*|}
+        if [ -z "${last_job[$job_name]}" ] || [[ "$submit_time" > "$previous_submit_time" ]]; then
+            last_job["$job_name"]="${job_state%% *}|${elapsed}|${job_id}|${exit_code}|${submit_time}"
+        fi
+    done <<< "$sacct_output"
+else
+    # e.g., sacct not available (off the cluster) or the accounting database is down:
+    # do not report batches as having no SLURM record when the lookup itself failed
+    accounting_available=false
+    echo "Warning: SLURM accounting lookup failed (sacct exit code ${sacct_status}), so failure reasons are unavailable:"
+    echo "  ${sacct_output}" | head -n 3
+    echo
+fi
 
 # turn the latest SLURM job of a batch into a reason and what to check
 failure_reason() {
     local job_name=$1 log_file=$2
+    if [ "$accounting_available" != true ]; then
+        echo "reason unavailable (SLURM accounting lookup failed); check ${log_file} and the run_CP_child-<job id>.out files"
+        return
+    fi
     if [ -z "${last_job[$job_name]}" ]; then
         echo "no SLURM record since ${SACCT_START:-now-30days}; check ${log_file} and the run_CP_child-<job id>.out files"
         return
     fi
-    local job_state elapsed job_id exit_code
-    IFS='|' read -r job_state elapsed job_id exit_code <<< "${last_job[$job_name]}"
+    local job_state elapsed job_id exit_code submit_time
+    IFS='|' read -r job_state elapsed job_id exit_code submit_time <<< "${last_job[$job_name]}"
     local out_file="run_CP_child-${job_id}.out"
     case "$job_state" in
         TIMEOUT) echo "TIMEOUT after ${elapsed} (job ${job_id}); raise --time in cp_analysis_hpc_child.sh if this repeats; progress: grep MEMLOG ${out_file}" ;;
@@ -76,7 +97,11 @@ while IFS=, read -r plate row batch_label loaddata_file first_image_set last_ima
         reason=$(failure_reason "${job_prefix}_${plate}_${batch_label}" "$log_file")
         failed+=("${plate} ${batch_label}: ${reason}")
         job_state=${last_job["${job_prefix}_${plate}_${batch_label}"]%%|*}
-        failed_states+=("${job_state:-NO_SLURM_RECORD}")
+        if [ "$accounting_available" != true ]; then
+            failed_states+=("ACCOUNTING_UNAVAILABLE")
+        else
+            failed_states+=("${job_state:-NO_SLURM_RECORD}")
+        fi
     else
         not_started+=("${plate} ${batch_label}")
     fi
