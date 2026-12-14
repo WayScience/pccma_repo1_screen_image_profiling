@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from profiling import bulk_pipeline, single_cell_pipeline, single_cell_utils
+from profiling.single_cell_utils import correct_cells, normalize_cells
 from pycytominer import feature_select
 
 from conftest import REPO
@@ -41,7 +42,8 @@ def config(tmp_path, monkeypatch):
 
 def test_cells_are_corrected_then_normalized(config, tmp_path):
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name)
-    single_cell_utils.correct_plate(tmp_path / "P1_annotated.parquet", tables, ["Cells_A"], tmp_path / "corrected.parquet")
+    single_cell_utils.write_plate(tmp_path / "P1_annotated.parquet", tables, ["Cells_A"], tmp_path / "corrected.parquet",
+                                  operations=[correct_cells, normalize_cells])
     corrected = pd.read_parquet(tmp_path / "corrected.parquet")
     # (value + shift - effect - plate median) / plate scale
     expected = [
@@ -55,9 +57,10 @@ def test_cells_are_corrected_then_normalized(config, tmp_path):
 
 
 def test_the_three_steps_in_order(config, tmp_path):
-    single_cell_pipeline.correct_stats(config)
+    operations = [correct_cells, normalize_cells]
+    single_cell_pipeline.summarize_cells(config, operations)
     single_cell_pipeline.feature_select(config)
-    single_cell_pipeline.apply(config)
+    single_cell_pipeline.write_cells(config, operations)
     profiles = pd.read_parquet(tmp_path / "P1_sc_corrected_feature_selected.parquet")
     assert list(profiles) == ["Metadata_Plate", "Metadata_Well", "Cells_A"]   # the constant feature was not selected
     assert profiles.Cells_A.tolist() == [3, 4, 2, 4]

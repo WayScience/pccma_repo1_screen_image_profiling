@@ -80,7 +80,7 @@ Conversion with CytoTable comes before this.
 For CHP-134, `0b.merge_profiles` then joins the converted pieces into one file per plate.
 
 The single-cell notebook processes the cells twice.
-Features are selected over every cell of the screen, so each plate is first corrected and normalized only to collect statistics (`correct_stats`), and then again to write the selected features (`apply`).
+Features are selected over every cell of the screen, so each plate is first corrected and normalized only to collect statistics (`correct_normalize_summarize`), and then again to write the selected features (`correct_normalize_write`).
 This avoids storing every cell with every feature.
 
 | Order | Step | Per | Reads | Writes |
@@ -90,9 +90,9 @@ This avoids storing every cell with every feature.
 | 3 | `2.bulk_profiles_<cell line>` `STEPS=aggregate` | plate | annotated cells | `<plate>_bulk_aggregated.parquet` |
 | 3a | `2.bulk_profiles_<cell line>` `STEPS=counts` | screen | annotated cells (plate, well columns) | counts csv |
 | 3b | `2.bulk_profiles_<cell line>` `STEPS=pool,correct,normalize,feature_select` | screen | per-plate aggregates, counts, platemap files | bulk profiles (corrected, base), correction tables |
-| 4a | `3.single_cell_profiles_<cell line>` `STEPS=correct_stats` | plate | annotated cells (all variant features), correction tables | statistics of the cells (no cells) |
+| 4a | `3.single_cell_profiles_<cell line>` `STEPS=correct_normalize_summarize` | plate | annotated cells (all variant features), correction tables | statistics of the cells (no cells) |
 | 4b | `3.single_cell_profiles_<cell line>` `STEPS=feature_select` | screen | all plates' statistics | selected-features JSON |
-| 4c | `3.single_cell_profiles_<cell line>` `STEPS=apply` | plate | annotated cells (selected features), correction tables, selected features | corrected single cells |
+| 4c | `3.single_cell_profiles_<cell line>` `STEPS=correct_normalize_write` | plate | annotated cells (selected features), correction tables, selected features | corrected single cells |
 
 Single cells are never rank-transformed and never sphered.
 pycytominer is used for plate scaling (`RobustMAD`), the inverse normal transform and every feature-selection filter; the corrections and the control-based variant filter have no pycytominer equivalent and are in `utils/profiling/bulk_utils.py`.
@@ -145,16 +145,19 @@ The cell-count and row effects remove part of it: the typical odd-even differenc
 
 ## 4: single cells
 
-Per cell in well w of plate p: `x' = x + shift[p, w] - effects[p, w]`; `z = RobustMAD.transform(x')` with the plate's stored median and scale (pycytominer's definition: `(x' - median) / (scale + 1e-18)`, scale = 1.4826 x MAD, the same constants as the bulk profiles).
+Two operations run on every cell, in this order, for a cell in well w of plate p:
+
+1. `correct_cells`: `x' = x + shift[p, w] - effects[p, w]`.
+2. `normalize_cells`: `z = RobustMAD.transform(x')` with the plate's stored median and scale (pycytominer's definition: `(x' - median) / (scale + 1e-18)`, scale = 1.4826 x MAD, the same constants as the bulk profiles).
 The median of a well's cells therefore equals its bulk profile before the inverse normal transform.
 
 Feature selection uses every cell without pooling them:
 
 | Stage | What happens | Output |
 |---|---|---|
-| `correct_stats` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate exact statistics: cell count, per-feature sum and NaN count, the cross-product matrix, value counts of discrete-looking features | one `.pkl` per plate |
+| `correct_normalize_summarize` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate exact statistics: cell count, per-feature sum and NaN count, the cross-product matrix, value counts of discrete-looking features | one `.pkl` per plate |
 | `feature_select` (screen) | Add the plates' statistics (exact), then run in order: `drop_na_columns` (any NaN), default `blocklist`, `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01), `variance_threshold` (`min_variance` 1e-6), `correlation_threshold` (0.9) using pycytominer's own functions; the correlation filter runs on a small stand-in data frame with exactly the screen's correlation matrix | selected-features JSON |
-| `apply` (per plate) | Read only the selected features, apply the same arithmetic, write float32 (metadata columns kept) | one parquet per plate |
+| `correct_normalize_write` (per plate) | Read only the selected features, correct and normalize the cells the same way, write float32 (metadata columns kept) | one parquet per plate |
 
 Validated: on a synthetic matrix with missing values, dominant values, discrete features, near-constant features and correlated duplicates, split over three "plates", this gives exactly the same features as `pycytominer.feature_select` on the pooled matrix.
 

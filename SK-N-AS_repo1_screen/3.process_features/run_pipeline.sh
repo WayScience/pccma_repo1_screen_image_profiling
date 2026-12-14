@@ -8,9 +8,9 @@
 #   2.bulk_profiles_SKNAS.ipynb STEPS=counts    -> cells per well (whole screen)
 #   2.bulk_profiles_SKNAS.ipynb STEPS=pool,correct,normalize,feature_select -> whole-screen bulk profiles and the well/plate correction tables
 #                         (the notebook runs all seven steps top to bottom; screen_config_SKNAS.yaml describes the screen)
-#   3.single_cell_profiles_SKNAS.ipynb STEPS=correct_stats  -> correct and normalize each plate's cells, keep only statistics
+#   3.single_cell_profiles_SKNAS.ipynb STEPS=correct_normalize_summarize -> correct, then normalize each plate's cells; keep only statistics
 #   3.single_cell_profiles_SKNAS.ipynb STEPS=feature_select -> single-cell features selected from all plates' statistics
-#   3.single_cell_profiles_SKNAS.ipynb STEPS=apply          -> corrected, normalized cells with the selected features, per plate
+#   3.single_cell_profiles_SKNAS.ipynb STEPS=correct_normalize_write -> correct, then normalize each plate's cells; write the selected features
 #
 # Unlike CHP-134_repo1_screen's run_pipeline.sh, there is no merge_profiles
 # step here: 0.convert_cytotable.ipynb (run separately, via
@@ -249,7 +249,7 @@ fi
 
 # -----------------------------
 # The single-cell steps apply the correction tables that step 3b has just written, so they are skipped if 3b did not succeed
-# (they would use the tables of an earlier run). Feature selection needs every plate's statistics, and apply needs the
+# (they would use the tables of an earlier run). Feature selection needs every plate's statistics, and writing the cells needs the
 # selected features, so each is skipped if the step before it failed. Outputs go to data/single_cell_profiles.
 # SCRATCH_DIR needs about 21 GB for the largest SK-N-AS plate.
 # -----------------------------
@@ -276,18 +276,18 @@ for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
 done
 
 echo "======================================"
-echo "Step 4: 3.single_cell_profiles_SKNAS.ipynb (correct_stats per plate, feature_select, apply per plate)"
+echo "Step 4: 3.single_cell_profiles_SKNAS.ipynb (correct_normalize_summarize per plate, feature_select, correct_normalize_write per plate)"
 echo "======================================"
 if [ -z "$run_single_cell" ]; then
     echo "Skipping the single-cell steps: pooled bulk processing did not succeed."
     failed_plates+=("single_cell:skipped")
-elif ! single_cell_per_plate correct_stats; then
-    echo "Skipping single-cell feature selection and apply: some plates have no statistics."
+elif ! single_cell_per_plate correct_normalize_summarize; then
+    echo "Skipping single-cell feature selection and writing the cells: some plates have no statistics."
 elif ! STEPS=feature_select python nbconverted/3.single_cell_profiles_SKNAS.py; then
-    echo "Single-cell feature selection FAILED; skipping apply."
+    echo "Single-cell feature selection FAILED; not writing the cells."
     failed_plates+=("single_cell_feature_select:whole_screen")
 else
-    single_cell_per_plate apply
+    single_cell_per_plate correct_normalize_write
 fi
 
 deactivate

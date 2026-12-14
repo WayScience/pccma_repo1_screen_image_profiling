@@ -3,9 +3,11 @@
 They run after the bulk steps (see bulk_pipeline) and apply the same corrections and plate normalization to every
 quality-controlled cell. The notebook `3.single_cell_profiles_<cell line>` loads the screen's configuration and calls:
 
-    correct_stats(config)   per plate: correct and normalize the cells, keep only summary statistics of them
-    feature_select(config)  whole screen: select features from all plates' statistics
-    apply(config)           per plate: correct and normalize the cells again, write them with the selected features
+    summarize_cells(config, operations)  per plate: run the operations on every cell, keep only summary statistics of them
+    feature_select(config)               whole screen: select features from all plates' statistics
+    write_cells(config, operations)      per plate: run the operations on every cell again, write the selected features
+
+The operations are `correct_cells` and then `normalize_cells` (see single_cell_utils); the notebook lists them.
 
 The cells are processed twice because features are selected over every cell of the screen, which needs all plates first.
 Keeping statistics in between avoids storing every cell with every feature.
@@ -42,7 +44,8 @@ def _screen_plates(tables: dict) -> list[str]:
     return sorted(tables["offsets"].index.get_level_values(0).unique())
 
 
-def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, features: list, suffix: str, process) -> None:
+def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, features: list, operations: list,
+                   suffix: str, process) -> None:
     """Call ``process(annotated file, output file) -> number of cells`` for every plate (or only $PLATE_ID) without output yet."""
     plates = _screen_plates(tables)
     only = os.environ.get("PLATE_ID", "").replace(" ", "_")
@@ -52,7 +55,8 @@ def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, 
         plates = [only]
     overwrite = os.environ.get("OVERWRITE", "").strip().lower() in ("1", "true", "yes")
     config.single_cell_dir.mkdir(parents=True, exist_ok=True)
-    print(f"{step}: {variant} set, {len(plates)} plates, {len(features)} features")
+    done = ", ".join(operation.__name__ for operation in operations)
+    print(f"{step}: {variant} set, {len(plates)} plates, {len(features)} features; on every cell: {done}")
     for plate in plates:
         output_path = config.single_cell_dir / f"{plate}_sc_{variant}_{suffix}"
         if output_path.exists() and not overwrite:
@@ -62,25 +66,25 @@ def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, 
         n_cells = process(config.annotated_dir / f"{plate}_annotated.parquet", output_path)
         gc.collect()
         seconds = time.time() - start
-        print(f"Done {plate}: {n_cells:,} cells in {seconds:.0f}s")
+        print(f"Done {plate}: {done} on {n_cells:,} cells, saved {output_path.name} ({seconds:.0f}s)")
         _log_timing(config.single_cell_dir / f"timing_log_sc_{variant}_{step}.csv", ["plate_id", "cells", "features", "seconds", "timestamp"],
                     [plate, n_cells, len(features), f"{seconds:.1f}", datetime.now(timezone.utc).isoformat(timespec="seconds")])
 
 
-def correct_stats(config: ScreenConfig) -> None:
-    """Per plate: correct and normalize every cell, for all variant features, and save statistics of the cells (no cells)."""
+def summarize_cells(config: ScreenConfig, operations: list) -> None:
+    """Per plate: run ``operations`` on every cell, for all variant features, and save statistics of the cells (no cells)."""
     variant = _variant()
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name, variant)
     features = tables["features"]["variant_features"]
 
     def process(annotated_path, output_path):
-        stats = single_cell_utils.plate_statistics(annotated_path, tables, features, scratch_dir=os.environ.get("SCRATCH_DIR"))
+        stats = single_cell_utils.plate_statistics(annotated_path, tables, features, operations, scratch_dir=os.environ.get("SCRATCH_DIR"))
         partial = output_path.with_name(output_path.name + ".partial")
         partial.write_bytes(pickle.dumps(stats))
         partial.replace(output_path)
         return stats["n"]
 
-    _run_per_plate(config, "correct_stats", variant, tables, features, "stats.pkl", process)
+    _run_per_plate(config, "correct_normalize_summarize", variant, tables, features, operations, "stats.pkl", process)
 
 
 def feature_select(config: ScreenConfig) -> pathlib.Path:
@@ -90,7 +94,7 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     files = {plate: config.single_cell_dir / f"{plate}_sc_{variant}_stats.pkl" for plate in _screen_plates(tables)}
     missing = [plate for plate, f in files.items() if not f.exists()]
     if missing:
-        raise FileNotFoundError(f"no statistics for {len(missing)} of {len(files)} plates: {missing[:5]}; run the correct_stats step first")
+        raise FileNotFoundError(f"no statistics for {len(missing)} of {len(files)} plates: {missing[:5]}; run the correct_normalize_summarize step first")
     stats = single_cell_utils.combine_statistics([pickle.loads(f.read_bytes()) for f in files.values()])
     print(f"{stats['n']:,} cells x {len(stats['features'])} features from {len(files)} plates")
     if stats["inconsistent_discrete"]:
@@ -106,8 +110,8 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     return output_file
 
 
-def apply(config: ScreenConfig) -> None:
-    """Per plate: correct and normalize every cell and write it with the selected features."""
+def write_cells(config: ScreenConfig, operations: list) -> None:
+    """Per plate: run ``operations`` on every cell and write it with the selected features."""
     variant = _variant()
     selected_file = _selected_features_file(config, variant)
     if not selected_file.exists():
@@ -116,6 +120,7 @@ def apply(config: ScreenConfig) -> None:
     tables = single_cell_utils.load_tables(config.bulk_dir, config.screen_name, variant)
 
     def process(annotated_path, output_path):
-        return single_cell_utils.correct_plate(annotated_path, tables, features, output_path, scratch_dir=os.environ.get("SCRATCH_DIR"))
+        return single_cell_utils.write_plate(annotated_path, tables, features, output_path, operations,
+                                             scratch_dir=os.environ.get("SCRATCH_DIR"))
 
-    _run_per_plate(config, "apply", variant, tables, features, "feature_selected.parquet", process)
+    _run_per_plate(config, "correct_normalize_write", variant, tables, features, operations, "feature_selected.parquet", process)

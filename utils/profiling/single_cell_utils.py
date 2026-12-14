@@ -13,6 +13,8 @@ For a cell in well w of plate p, with x its value in the annotated (QC-passed) s
     corrected  = x + shift[p, w] - effects[p, w]
     normalized = (corrected - median[p]) / (scale[p] + 1e-18)
 
+`correct_cells` does the first line and `normalize_cells` the second.
+
 These are the same constants the bulk profiles use, so the median of a well's normalized cells equals that well's
 bulk profile before the inverse normal transform. Single cells get no inverse normal transform.
 
@@ -20,7 +22,8 @@ Feature selection for single cells is independent of the bulk profiles and uses 
 while each plate's cells are corrected and normalized (`plate_statistics`), exact sufficient statistics are
 accumulated (cell count, per-feature sum, the cross-product matrix, NaN counts, value counts of the discrete-looking
 features), the plates' statistics are added up, and pycytominer's own filters are then run on
-them (`select_from_statistics`). The selected list is applied plate by plate (`correct_plate`).
+them (`select_from_statistics`). The cells are then corrected and normalized again, and written with the selected
+features (`write_plate`).
 """
 from __future__ import annotations
 
@@ -61,13 +64,24 @@ def plate_key(plates: pd.Series) -> pd.Series:
     return plates.astype(str).str.replace(" ", "_")
 
 
-def _read_plate(annotated_path, tables, features, block_size, log, with_metadata=True):
-    """Return (metadata Arrow table or None, plate name, kept row indices, generator of corrected blocks).
+def correct_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
+    """Correct: add each cell's well shift and subtract its well's cell-count and position effects."""
+    return values + constants["offsets"]
+
+
+def normalize_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
+    """Normalize: subtract the plate's DMSO median and divide by its scale (1.4826 x MAD), with pycytominer's ``RobustMAD``."""
+    scaler = RobustMAD()
+    scaler.median, scaler.mad = constants["median"], constants["scale"]
+    return scaler.transform(values)
+
+
+def _process_plate(annotated_path, tables, features, operations, block_size, log, with_metadata=True):
+    """Return (metadata Arrow table or None, plate name, kept row indices, generator of processed blocks).
 
     Reads the plate and well columns, and optionally all non-feature columns, once, and the requested features a block at
-    a time (the annotated file has one row group per plate, so rows cannot be streamed; columns can). The correction is
-    ``x + shift - effects``; the normalization is pycytominer's ``RobustMAD.transform`` with the plate's stored median and
-    scale. Cells in wells absent from the tables (the empty wells dropped from the bulk profiles) are dropped.
+    a time (the annotated file has one row group per plate, so rows cannot be streamed; columns can). Each block goes through
+    ``operations`` (`correct_cells`, `normalize_cells`) in the order given. Cells in wells absent from the tables (the empty wells dropped from the bulk profiles) are dropped.
     """
     t0 = time.time()
     pf = pq.ParquetFile(annotated_path)
@@ -103,36 +117,38 @@ def _read_plate(annotated_path, tables, features, block_size, log, with_metadata
             x = np.column_stack([block.column(c).to_numpy(zero_copy_only=False) for c in cols])
             del block
             x = x[keep].astype(np.float64)
-            x += off[row_of, start:start + len(cols)]
-            scaler = RobustMAD()
-            scaler.median, scaler.mad = med[cols], sca[cols]
-            z = scaler.transform(pd.DataFrame(x, columns=cols)).to_numpy().astype(np.float32)
-            del x
+            values = pd.DataFrame(x, columns=cols)
+            constants = {"offsets": off[row_of, start:start + len(cols)], "median": med[cols], "scale": sca[cols]}
+            for operation in operations:
+                values = operation(values, constants)
+            z = values.to_numpy().astype(np.float32)
+            del x, values, constants
             log(f"    features {start}-{start + len(cols)} done ({time.time() - t0:.0f}s)")
             yield start, cols, z
 
     return meta, plate_name, keep, blocks()
 
 
-ROW_GROUP_ROWS = 100_000   # rows per parquet row group written by correct_plate
+ROW_GROUP_ROWS = 100_000   # rows per parquet row group written by write_plate
 
 
-def correct_plate(
+def write_plate(
     annotated_path: pathlib.Path,
     tables: dict,
     features: Sequence[str],
     output_path: pathlib.Path,
+    operations: Sequence,
     block_size: int = 50,
     scratch_dir=None,
     log=print,
 ) -> int:
-    """Correct and normalize one plate's single cells, write them (metadata + float32 ``features``) and return their number.
+    """Run ``operations`` on one plate's single cells, write them (metadata + float32 ``features``) and return their number.
 
     A plate can be ~10 GB (SK-N-AS: ~1.9M cells x ~1,400 float32 features), so the matrix lives in a column-major memory map
     on ``scratch_dir`` (feature blocks are contiguous writes) and the parquet is written in row groups: memory stays bounded.
     The file gets its final name only once it is complete, so an interrupted run never leaves a partial file that looks finished.
     """
-    meta, _, keep, blocks = _read_plate(annotated_path, tables, features, block_size, log)
+    meta, _, keep, blocks = _process_plate(annotated_path, tables, features, operations, block_size, log)
     features = list(features)
     n, p = len(keep), len(features)
     output_path = pathlib.Path(output_path)
@@ -213,13 +229,13 @@ def accumulate_statistics(matrix: np.ndarray, features: Sequence[str], chunk_row
             "exact_counts": exact, "top_counts": top, "nunique": nunique}
 
 
-def plate_statistics(annotated_path, tables, features, block_size: int = 50, scratch_dir=None, log=print) -> dict:
-    """Correct, normalize and summarize one plate: the exact statistics of all its cells for the selected features.
+def plate_statistics(annotated_path, tables, features, operations, block_size: int = 50, scratch_dir=None, log=print) -> dict:
+    """Run ``operations`` on one plate's single cells and summarize them: exact statistics of all its cells, per feature.
 
-    The plate's normalized matrix is held in a float32 column-major memory map on ``scratch_dir`` (a temporary
+    The plate's processed matrix is held in a float32 column-major memory map on ``scratch_dir`` (a temporary
     file, deleted afterwards; about 21 GB for the largest SK-N-AS plate), so memory use stays bounded.
     """
-    _, plate_name, keep, blocks = _read_plate(annotated_path, tables, features, block_size, log, with_metadata=False)
+    _, plate_name, keep, blocks = _process_plate(annotated_path, tables, features, operations, block_size, log, with_metadata=False)
     features = list(features)
     with tempfile.TemporaryDirectory(dir=scratch_dir) as tmpdir:
         matrix = np.memmap(pathlib.Path(tmpdir) / "matrix.f32", dtype=np.float32, mode="w+", shape=(len(keep), len(features)), order="F")
@@ -247,7 +263,7 @@ def combine_statistics(parts: Sequence[dict]) -> dict:
             out[key] = out[key] + part[key]
         if part["features"] != out["features"]:
             raise ValueError(f"the statistics of plate {part.get('plate')} cover other features than those of "
-                             f"{parts[0].get('plate')}; rerun the correct_stats step with OVERWRITE=1")
+                             f"{parts[0].get('plate')}; rerun the correct_normalize_summarize step with OVERWRITE=1")
         exact, top, uniq = part["exact_counts"], part["top_counts"], part["nunique"]
         for f, d in exact.items():
             m = merged_exact.setdefault(f, {})
