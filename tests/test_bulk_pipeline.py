@@ -72,3 +72,26 @@ def test_feature_select_uses_the_configured_cutoffs(config_path, tmp_path):
         kept[threshold] = [c for c in out if c.startswith("Cells_")]
     assert kept[0.9] == features
     assert len(kept[0.5]) == 2
+
+
+def test_counts_follow_the_current_cells_and_keep_plates_without_cells_here(config_path, tmp_path, monkeypatch):
+    import dataclasses
+
+    import pandas as pd
+
+    monkeypatch.delenv("OVERWRITE", raising=False)
+    config = dataclasses.replace(bp.load_config(config_path), bulk_dir=tmp_path / "bulk", annotated_dir=tmp_path)
+
+    def write(plate, wells):
+        pd.DataFrame({"Metadata_Plate": plate, "Metadata_Well": wells}).to_parquet(tmp_path / f"{plate}_annotated.parquet")
+
+    def counts():
+        out = pd.read_csv(bp.count_cells_per_well(config))
+        return {(p, w): n for p, w, n in out.itertuples(index=False)}
+
+    write("P1", ["A01", "A01", "A02"])
+    write("P 2", ["B01"])
+    assert counts() == {("P1", "A01"): 2, ("P1", "A02"): 1, ("P 2", "B01"): 1}
+    write("P1", ["A01"])                             # P1 reprocessed: fewer cells, one well gone
+    (tmp_path / "P 2_annotated.parquet").unlink()    # P 2's cells are no longer here
+    assert counts() == {("P1", "A01"): 1, ("P 2", "B01"): 1}

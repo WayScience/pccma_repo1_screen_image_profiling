@@ -55,7 +55,7 @@ Everything the pipeline writes goes to the screen's `3.process_features/data/` f
 | `annotated_profiles/` | `<plate>_annotated.parquet` |
 | `bulk_profiles/` | `<plate>_bulk_aggregated.parquet` per plate; and for the screen `<screen>_well_cell_counts.csv`; `<screen>_pooled_bulk_corrected_feature_selected.parquet` (main); `<screen>_pooled_bulk_base_feature_selected.parquet`; `<screen>_correction_well_shift.parquet`, `_correction_well_effects.parquet`, `_correction_plate_scale_corrected.parquet`, `_correction_plate_scale_base.parquet`, `_correction_features.json`, `_correction_layout_amplitudes.csv` |
 
-The per-plate steps skip plates that already have output (`OVERWRITE=1` redoes them); the counts step skips counted plates; the pooled steps always recompute and overwrite their output.
+The per-plate steps skip plates that already have output (`OVERWRITE=1` redoes them); the counts step recounts every plate that has an annotated profile; the pooled steps always recompute and overwrite their output.
 
 ### Syncing to the mount (only when asked)
 

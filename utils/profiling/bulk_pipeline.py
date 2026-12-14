@@ -277,7 +277,8 @@ def aggregate_plates(config: ScreenConfig) -> None:
 def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
     """Count the quality-controlled cells of every well from the annotated profiles (only the plate and well columns are read).
 
-    Plates already in the output are skipped ($OVERWRITE=1 recounts everything); the file is rewritten after every plate.
+    Every plate with an annotated profile is recounted, so the counts always match the current cells. Counts already in the
+    output are kept only for plates without an annotated profile here ($OVERWRITE=1 drops those too).
     Reads the annotated profiles from `annotated_dir` and writes the counts to `bulk_dir`.
     """
     annotated_dir = config.annotated_dir
@@ -290,22 +291,22 @@ def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
 
     columns = [PLATE_COLUMN, WELL_COLUMN, "n_cells"]
     existing = pd.read_csv(output_file) if output_file.exists() and not overwrite else pd.DataFrame(columns=columns)
-    done = set(existing[PLATE_COLUMN].astype(str).str.replace(" ", "_"))
-    parts = [existing]
+    parts, counted = [], set()
     for f in files:
         t0 = time.time()
         table = pq.read_table(f, columns=[PLATE_COLUMN, WELL_COLUMN]).to_pandas()
         plate = str(table[PLATE_COLUMN].iloc[0])
-        if plate.replace(" ", "_") in done:
-            print(f"Skipping {plate}: already counted")
-            continue
         counts = table.groupby([PLATE_COLUMN, WELL_COLUMN]).size().rename("n_cells").reset_index()
         parts.append(counts)
+        counted.add(plate.replace(" ", "_"))
         print(f"{plate}: {int(counts['n_cells'].sum()):,} cells, {len(counts)} wells ({time.time() - t0:.0f}s)")
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        pd.concat(parts, ignore_index=True).to_csv(output_file, index=False)   # resumable after every plate
 
+    kept = existing[~_plate_key(existing[PLATE_COLUMN]).isin(counted)]
+    if len(kept):
+        print(f"kept the earlier counts of {kept[PLATE_COLUMN].nunique()} plates without an annotated profile here")
+        parts.insert(0, kept)
     out = pd.concat(parts, ignore_index=True).drop_duplicates([PLATE_COLUMN, WELL_COLUMN])
+    output_file.parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(output_file, index=False)
     print(f"saved {output_file}: {out[PLATE_COLUMN].nunique()} plates, {len(out)} wells")
     return output_file

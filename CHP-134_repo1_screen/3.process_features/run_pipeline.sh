@@ -186,8 +186,8 @@ done
 # -----------------------------
 # Step 3a: cells per well (whole screen, run once). Counts the QC-passed cells in
 # every well from the annotated profiles of step 2 (reads only the well column).
-# 3b needs the counts to estimate the cell-count effect. Resumable: plates already in
-# data/bulk_profiles/<screen>_well_cell_counts.csv are skipped.
+# 3b needs the counts to estimate the cell-count effect. Every plate with an
+# annotated profile is recounted into data/bulk_profiles/<screen>_well_cell_counts.csv.
 # -----------------------------
 echo "======================================"
 echo "Step 3a: 2.bulk_profiles_CHP134.ipynb STEPS=counts (whole screen)"
