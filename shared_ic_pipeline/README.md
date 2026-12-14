@@ -21,12 +21,20 @@ For each channel:
 
 ## Quality control
 
-- Images are only flagged for saturation (`PercentMaximal` above 1% in any of the 5 Cell Painting channels). Flagged image sets are skipped, so they are not included in the IC functions.
+- Images are only flagged for saturation (`PercentMaximal` above 1% in any of the 5 Cell Painting channels).
+  Flagged image sets are skipped, so they are not included in the IC functions, except for the last image set of the plate (see [below](#last-image-set-is-never-skipped)).
 
 ## Last image set is never skipped
 
 FlagImage's `Ignore flag skips on last cycle?` is set to `Yes` now after processing CHP-134 and SK-N-AS screens.
 
-**Why:** the IC functions are only saved on the last image set of the plate. If that image set is saturated and gets skipped, the upsampled functions are never created, SaveImages fails, and no IC functions are saved for the plate. CellProfiler can still exit without an error when this happens. This happened for A673 plate `BR00152194`. See [CellProfiler issue #5310](https://github.com/CellProfiler/CellProfiler/issues/5310) for details.
+**Why:** the IC functions are only saved on the last image set of the plate.
+If that image set is saturated and gets skipped, the upsampled functions are never created, SaveImages fails, and no IC functions are saved for the plate.
+CellProfiler can still exit without an error when this happens.
+This happened for A673 plate `BR00152194`.
+See [CellProfiler issue #5310](https://github.com/CellProfiler/CellProfiler/issues/5310) for details.
 
-**Limitation:** if the last image set of a plate is saturated, it is still included in that plate's IC functions. It is one image set out of about 3,456, so its effect on the averaged and smoothed functions should be negligible. We can not avoid this due to how CellProfiler as restricted this part of the pipeline. Its saturation flag (`Metadata_Is_SaturatedQC`) is still recorded in next pipeline and can be used for filtering downstream.
+**Limitation:** if the last image set of a plate is saturated, it is still included in that plate's IC functions.
+It is one image set out of about 3,456, so its effect on the averaged and smoothed functions should be negligible.
+We cannot avoid this because of how CellProfiler restricts this part of the pipeline.
+In feature extraction, the same image set is flagged and skipped again, so it has no row in the SQLite file and no features downstream.
