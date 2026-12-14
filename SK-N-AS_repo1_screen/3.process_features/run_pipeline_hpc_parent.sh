@@ -53,8 +53,8 @@ for plate_id in "${plate_ids[@]}"; do
 done
 
 # loop over each plate and submit a child job. Runs steps 1-3 only (QC, annotation,
-# aggregation) -- the whole-screen steps (3a, 3b, 5b) and the single-cell
-# stages (run_single_cell_hpc_child.sh) follow once every plate's aggregate is in.
+# aggregation) -- the whole-screen steps (3a, 3b) and the single-cell
+# steps (run_single_cell_hpc_child.sh) follow once every plate's aggregate is in.
 for plate_id in "${plate_ids[@]}"; do
     # check job count for this user
     number_of_jobs=$(squeue -u "$USER" | wc -l)

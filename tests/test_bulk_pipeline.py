@@ -20,6 +20,7 @@ def test_screen_config_loads(config_path, cell_line):
     (lambda raw: raw.update(raw_profile_dirs=[]), "raw_profile_dirs is empty"),
     (lambda raw: raw["parameters"].pop("freq_cut"), "parameters: missing keys ['freq_cut']"),
     (lambda raw: raw["parameters"].update(corr=0.9), "unknown keys ['corr']"),
+    (lambda raw: raw["single_cell_parameters"].pop("min_variance"), "single_cell_parameters: missing keys ['min_variance']"),
 ])
 def test_config_rejects_missing_unknown_and_empty_keys(config_path, change, message):
     raw = yaml.safe_load(config_path.read_text())

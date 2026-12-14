@@ -58,8 +58,8 @@ fi
 
 # Steps after this need the whole-screen tables from the counts and pool steps (STEPS=counts, then STEPS=pool,correct,normalize,feature_select), so they are
 # not run here. Once every plate's aggregate is in, run those two once, then submit
-# run_single_cell_hpc_child.sh per plate with STAGE=stats, run 5b.single_cell_feature_select once, and submit it
-# again per plate with STAGE=apply.
+# run_single_cell_hpc_child.sh per plate with STEPS=correct_stats, run 3.single_cell_profiles_SKNAS once with
+# STEPS=feature_select, and submit it again per plate with STEPS=apply.
 
 conda deactivate
 

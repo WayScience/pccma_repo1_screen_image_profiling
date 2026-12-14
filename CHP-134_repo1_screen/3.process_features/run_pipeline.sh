@@ -9,11 +9,9 @@
 #   2.bulk_profiles_CHP134.ipynb STEPS=counts    -> cells per well (whole screen)
 #   2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize,feature_select -> whole-screen bulk profiles and the well/plate correction tables
 #                         (the notebook runs all seven steps top to bottom; screen_config_CHP134.yaml describes the screen)
-# The single-cell steps below come in a follow-up pull request and are skipped until their notebooks are here. 4b is one
-# notebook that runs in two stages, because features are selected over every cell of the screen before any cell is written:
-#   4b.single_cell_correct.ipynb STAGE=stats   -> correct and normalize each plate's cells, keep only summary statistics
-#   5b.single_cell_feature_select.ipynb        -> select features from all plates' statistics (whole screen)
-#   4b.single_cell_correct.ipynb STAGE=apply   -> correct and normalize again, writing only the selected features
+#   3.single_cell_profiles_CHP134.ipynb STEPS=correct_stats  -> correct and normalize each plate's cells, keep only statistics
+#   3.single_cell_profiles_CHP134.ipynb STEPS=feature_select -> single-cell features selected from all plates' statistics
+#   3.single_cell_profiles_CHP134.ipynb STEPS=apply          -> corrected, normalized cells with the selected features, per plate
 #
 # Steps 2 and 3 run one plate per `python` invocation (PLATE_ID env var) rather
 # than looping over all plates inside a single long-lived process. Each plate's
@@ -246,92 +244,47 @@ else
 fi
 
 # -----------------------------
-# The single-cell steps (4b, 5b, 4b-apply) apply the correction tables that step 3b has just written. They are skipped if 3b
-# did not succeed (they would use the tables of an earlier run), or if their notebooks are not part of this checkout.
+# The single-cell steps apply the correction tables that step 3b has just written, so they are skipped if 3b did not succeed
+# (they would use the tables of an earlier run). Feature selection needs every plate's statistics, and apply needs the
+# selected features, so each is skipped if the step before it failed. Outputs go to data/single_cell_profiles.
+# SCRATCH_DIR needs about 21 GB for the largest SK-N-AS plate.
 # -----------------------------
+single_cell_per_plate() {   # run one per-plate step for every plate; returns 1 if any failed
+    local step="$1" plate_id any_failed=0
+    for plate_id in "${plate_ids[@]}"; do
+        echo ">>> Single-cell ${step} for ${plate_id}"
+        if STEPS="$step" PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/3.single_cell_profiles_CHP134.py; then
+            echo "Single-cell ${step} done for plate: ${plate_id}"
+        else
+            echo "Single-cell ${step} FAILED for plate: ${plate_id}"
+            failed_plates+=("single_cell_${step}:${plate_id}")
+            any_failed=1
+        fi
+    done
+    return "$any_failed"
+}
+
 run_single_cell=1
 for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
     case "$failure" in
         pooled_bulk_processing:*) run_single_cell="" ;;
     esac
 done
+
+echo "======================================"
+echo "Step 4: 3.single_cell_profiles_CHP134.ipynb (correct_stats per plate, feature_select, apply per plate)"
+echo "======================================"
 if [ -z "$run_single_cell" ]; then
     echo "Skipping the single-cell steps: pooled bulk processing did not succeed."
     failed_plates+=("single_cell:skipped")
-elif [ ! -f nbconverted/4b.single_cell_correct.py ] || [ ! -f nbconverted/5b.single_cell_feature_select.py ]; then
-    echo "Skipping the single-cell steps: the 4b and 5b notebooks are not in this checkout."
-    run_single_cell=""
+elif ! single_cell_per_plate correct_stats; then
+    echo "Skipping single-cell feature selection and apply: some plates have no statistics."
+elif ! STEPS=feature_select python nbconverted/3.single_cell_profiles_CHP134.py; then
+    echo "Single-cell feature selection FAILED; skipping apply."
+    failed_plates+=("single_cell_feature_select:whole_screen")
+else
+    single_cell_per_plate apply
 fi
-
-if [ -n "$run_single_cell" ]; then
-    # -----------------------------
-    # Step 4b-stats: single-cell statistics (one plate/process at a time)
-    # Applies the 3b constants to every QC-passed cell (all variant features) and accumulates exact statistics
-    # of the plate's cells for feature selection. Writes <screen profiles>/single_cell_profiles/<plate>_sc_<variant>_stats.pkl.
-    # Needs scratch space for the plate's normalized matrix (SCRATCH_DIR; about 21 GB for the largest SK-N-AS plate).
-    # -----------------------------
-    echo "======================================"
-    echo "Step 4b-stats: single-cell statistics (one plate/process at a time)"
-    echo "======================================"
-
-    variant="${VARIANT:-corrected}"
-    for plate_id in "${plate_ids[@]}"; do
-        plate_key="${plate_id// /_}"
-        echo ">>> Single-cell statistics for ${plate_id}"
-        STAGE="stats" PLATE_ID="$plate_key" OVERWRITE="$overwrite" VARIANT="$variant" python nbconverted/4b.single_cell_correct.py
-        exit_code=$?
-
-        if [ "$exit_code" -ne 0 ]; then
-            echo "Single-cell stats FAILED for plate: ${plate_id} (exit code $exit_code)"
-            failed_plates+=("single_cell_stats:${plate_id}")
-        else
-            echo "Single-cell stats done for plate: ${plate_id}"
-        fi
-    done
-
-    # -----------------------------
-    # Step 5b: single-cell feature selection (whole screen, run once). Adds up the plates'
-    # statistics and runs pycytominer's filters on all cells, independently of the bulk profiles; writes
-    # <screen profiles>/bulk_profiles/<screen>_sc_selected_features_<variant>.json.
-    # -----------------------------
-    echo "======================================"
-    echo "Step 5b: 5b.single_cell_feature_select.ipynb (whole screen)"
-    echo "======================================"
-
-    VARIANT="${VARIANT:-corrected}" python nbconverted/5b.single_cell_feature_select.py
-    exit_code=$?
-
-    if [ "$exit_code" -ne 0 ]; then
-        echo "Single-cell feature selection FAILED (exit code $exit_code)"
-        failed_plates+=("single_cell_feature_select:whole_screen")
-    else
-        echo "Single-cell feature selection done for whole screen"
-    fi
-
-    # -----------------------------
-    # Step 4b-apply: corrected, normalized single cells (one plate/process at a time)
-    # Writes <screen profiles>/single_cell_profiles/<plate>_sc_<variant>_feature_selected.parquet: every QC-passed cell, the
-    # selected features only, no inverse normal transform. Single cells are never sphered.
-    # -----------------------------
-    echo "======================================"
-    echo "Step 4b-apply: corrected, normalized single cells (one plate/process at a time)"
-    echo "======================================"
-
-    variant="${VARIANT:-corrected}"
-    for plate_id in "${plate_ids[@]}"; do
-        plate_key="${plate_id// /_}"
-        echo ">>> Single-cell apply for ${plate_id}"
-        STAGE="apply" PLATE_ID="$plate_key" OVERWRITE="$overwrite" VARIANT="$variant" python nbconverted/4b.single_cell_correct.py
-        exit_code=$?
-
-        if [ "$exit_code" -ne 0 ]; then
-            echo "Single-cell apply FAILED for plate: ${plate_id} (exit code $exit_code)"
-            failed_plates+=("single_cell_apply:${plate_id}")
-        else
-            echo "Single-cell apply done for plate: ${plate_id}"
-        fi
-    done
-fi  # single-cell steps
 
 deactivate
 
