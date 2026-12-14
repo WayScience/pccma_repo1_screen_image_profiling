@@ -44,7 +44,7 @@ Layouts come from `0.download_data/metadata/barcode_platemap.csv`.
 
 uv, Python 3.12, `pyproject.toml` / `uv.lock` (pycytominer 1.7.1, pandas 2.3.3, numpy 2.3.5, scipy 1.18.1, scikit-learn 1.7.2, pyarrow 22).
 Create it with `uv sync`; `run_pipeline.sh` uses `.venv`.
-Checks against pycytominer: `uv run pytest` (the tests are in `tests/`).
+Run the tests with `uv run pytest` (they are in `tests/`).
 
 ## Where things are written: locally, under `data/`
 
@@ -160,8 +160,8 @@ Validated: on a synthetic matrix with missing values, dominant values, discrete 
 
 ## Checks
 
-- `tests/test_bulk_utils.py`: the plate scaling equals pycytominer's `mad_robustize` (to 1e-12); the plate design is read correctly from both screens' platemaps and from a synthetic 96-well design; platemaps that cannot be described, a missing plate and a group of fewer than two wells are errors.
-- `tests/test_bulk_pipeline.py`: the screen configurations load and bad ones are rejected; the whole-screen steps say which step is missing; feature selection uses the configured cut-offs.
-- `tests/test_single_cell.py`: the feature selection from statistics equals `pycytominer.feature_select` on the pooled cells; on made-up plates, the three steps run in order, the corrected cells' medians equal the well value the tables imply, and the selection uses the configured cut-offs.
+- `tests/test_bulk_utils.py`: on small tables with answers worked out by hand, the control-column alignment, the outer-column matching, the cell-count and row effects, the plate scaling and the feature filters; the plate design of both screens; a missing plate and platemaps that cannot be described are errors.
+- `tests/test_bulk_pipeline.py`: the screen configurations load and bad ones are rejected; cells are counted per well, and recounted when they change.
+- `tests/test_single_cell.py`: cells are corrected and then normalized as worked out by hand; the three steps run in order; the feature selection from statistics equals `pycytominer.feature_select` on all cells.
 - 2026-10-23: CHP-134 annotate, aggregate, 3a and 3b rerun through `bulk_pipeline.py` reproduce the existing per-plate profiles, the corrected and base bulk profiles (9,400 wells) and the shift and effect tables exactly (maximum difference 0).
 - 2026-10-21: an earlier version of the single-cell steps, with the same arithmetic and filters, finished for every plate of both screens (CHP-134: 27 plates, 12,679,483 cells, 1,605 features; SK-N-AS: 29 plates, 52,723,107 cells, 1,433 features); per-well medians of the corrected single cells equal the bulk profile by Spearman 1.000 on one plate per screen (80 features).
