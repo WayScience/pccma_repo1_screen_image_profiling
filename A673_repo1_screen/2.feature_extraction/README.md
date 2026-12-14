@@ -40,7 +40,7 @@ Each plate is split into 16 jobs, one per well row (A–P), and each job writes 
 | `0.create_loaddata_csvs.ipynb` | Creates one LoadData CSV per plate with IC function columns (`loaddata_csvs/<plate>_loaddata_with_illum.csv`) and the row batch manifest (`row_batch_manifest.csv`), reading images from koala with `--HPC` or from the local bandicoot mount without it. |
 | `1.cp_analysis_hpc.ipynb` | Runs the pipeline on one plate's LoadData CSV, or one row batch of it, with [CP_Parallel](https://github.com/WayScience/CP_Parallel). |
 | `cp_analysis_hpc_parent.sh` | Creates the LoadData CSVs and the manifest, then submits one child job per `ready` row batch that is not already complete or queued. |
-| `cp_analysis_hpc_child.sh` | Runs one row batch of 24 wells and 216 image sets (1 CPU, 4G, 9 hours). |
+| `cp_analysis_hpc_child.sh` | Runs one row batch of 24 wells and 216 image sets (1 CPU, 4G, 16 hours). |
 | `cp_analysis_hpc_parent_test.sh` | Temporary: runs one row batch (`BR00152194` `row_A` by default) to measure time and memory. |
 | `check_batch_status.sh` | Lists which row batches are complete, queued or running, failed or partial, or not started, without submitting anything. |
 
@@ -102,6 +102,11 @@ Don't commit it; the HPC parent script regenerates it on Alpine.
    ```bash
    ./check_batch_status.sh
    ```
+
+   For each failed or partial batch, it gives the reason from the latest SLURM job for that batch (for example, `TIMEOUT`, `OUT_OF_MEMORY`, or `FAILED` with the exit code) and the files to check.
+   It looks back 30 days by default; to look back further, run `SACCT_START=now-60days ./check_batch_status.sh`.
+   If the SLURM accounting lookup fails, it says so (`ACCOUNTING_UNAVAILABLE`) instead of reporting the batches as having no SLURM record.
+   Each child job also writes `MEMLOG` lines to `run_CP_child-<job id>.out` every 10 minutes with the memory used and the outline images saved so far (`grep MEMLOG run_CP_child-<job id>.out`).
 
    To rerun the failed, partial and not started batches, submit the parent script again.
    It skips complete and queued batches, so only those are run.

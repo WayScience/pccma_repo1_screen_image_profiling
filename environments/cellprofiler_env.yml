@@ -10,11 +10,15 @@ dependencies:
 - conda-forge::jupyterlab
 - conda-forge::nbconvert=6.4.4
 - conda-forge::pip
+# botocore in CellProfiler 4.2.8's boto3 needs urllib3 1.x (urllib3 2 removed DEFAULT_CIPHERS)
+- conda-forge::urllib3<2
 - conda-forge::pyyaml
 - conda-forge::pandas
 - conda-forge::mysqlclient=1.4.6
 - conda-forge::openjdk
-- conda-forge::scikit-image
+# CellProfiler 4.2.8 requires scikit-image 0.18.3; an unpinned version is upgraded by `mamba env update`
+# (0.21 breaks MeasureGranularity: erosion() got an unexpected keyword argument 'selem')
+- conda-forge::scikit-image=0.18.3
 - conda-forge::scikit-learn
 - conda-forge::mahotas
 - conda-forge::gtk2
