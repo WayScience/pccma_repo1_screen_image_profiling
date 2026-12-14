@@ -9,7 +9,7 @@
 
 # TEMPORARY test script -- submits segmentation and feature extraction for ONE row batch
 # (instead of every row batch of every plate like cp_analysis_hpc_parent.sh) to check that
-# the resources requested in cp_analysis_hpc_child.sh (4G / 9 hours) are enough.
+# the resources requested in cp_analysis_hpc_child.sh (4G / 16 hours) are enough.
 #
 # A small follow-up job runs after the child finishes and writes the measured time and memory
 # to fe_resource_test_<plate>_<row batch>.txt.
