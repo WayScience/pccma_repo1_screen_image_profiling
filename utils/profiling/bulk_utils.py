@@ -485,8 +485,8 @@ def estimate_effects(
 ) -> tuple[np.ndarray, np.ndarray, pd.Series, pd.DataFrame]:
     """The cell-count (density) effect and the plate-position effect on every well, in the units of ``profiles``.
 
-    ``profiles`` must already be centred and scaled per plate on its controls, so plates share units. As in the CFReT
-    screen, each effect is one shared model plus, for position, one amplitude per plate layout:
+    ``profiles`` must already be centred and scaled per plate on its controls, so plates share units. Each
+    effect is one model shared by the whole screen plus, for position, one amplitude per plate layout:
 
     Density: for each feature, one slope against the (winsorized) log cell count, estimated from all control wells'
     variation inside each plate and column (control wells are identical, so count-linked variation there is artifact).

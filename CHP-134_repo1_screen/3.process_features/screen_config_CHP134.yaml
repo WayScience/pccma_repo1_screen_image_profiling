@@ -24,3 +24,15 @@ annotated_dir: data/annotated_profiles
 bulk_dir: data/bulk_profiles     # per-plate aggregates and every whole-screen output
 annotated_glob: "*_annotated.parquet"
 per_plate_glob: "*_bulk_aggregated.parquet"
+
+# ---- numerical settings: every key is required; change them here if a screen needs other values ----
+parameters:
+  # correct
+  min_abs_coef_var: 0.001            # drop a feature unless |MAD / median| is above this in the controls of every plate
+  cell_count_quantiles: [0.05, 0.95] # clip each plate's log cell counts to these quantiles before fitting the cell-count effect
+  n_backfit_iterations: 6            # iterations when fitting the row and column levels of the position map
+  n_bootstrap: 200                   # resamples for the standard error of each layout's position amplitude
+  # feature_select (pycytominer)
+  freq_cut: 0.05                     # frequency filter: second most common value / most common value
+  unique_cut: 0.01                   # frequency filter: unique values / number of wells
+  correlation_threshold: 0.9         # drop one of two features correlated above this

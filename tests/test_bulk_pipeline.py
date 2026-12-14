@@ -18,6 +18,8 @@ def test_screen_config_loads(config_path, cell_line):
     (lambda raw: raw.pop("cell_line"), "missing keys ['cell_line']"),
     (lambda raw: raw.update(plate_colums=24), "unknown keys ['plate_colums']"),
     (lambda raw: raw.update(raw_profile_dirs=[]), "raw_profile_dirs is empty"),
+    (lambda raw: raw["parameters"].pop("freq_cut"), "parameters: missing keys ['freq_cut']"),
+    (lambda raw: raw["parameters"].update(corr=0.9), "unknown keys ['corr']"),
 ])
 def test_config_rejects_missing_unknown_and_empty_keys(config_path, change, message):
     raw = yaml.safe_load(config_path.read_text())
@@ -36,9 +38,37 @@ def test_raw_profile_dir_is_the_first_candidate_that_exists(config_path, tmp_pat
     assert config.raw_profile_dir == tmp_path / "absent"   # none exists: the first, which the error then names
 
 
-def test_correct_and_normalize_say_which_step_is_missing(config_path):
+def test_whole_screen_steps_say_which_step_is_missing(config_path):
     config = bp.load_config(config_path)
     with pytest.raises(ValueError, match="`correct` needs the result of `pool_plates`"):
         bp.correct(config, None)
     with pytest.raises(ValueError, match="`normalize` needs the result of `correct`"):
         bp.normalize(config, None)
+    with pytest.raises(ValueError, match="`feature_select` needs the result of `normalize`"):
+        bp.feature_select(config, None)
+
+
+def test_feature_select_uses_the_configured_cutoffs(config_path, tmp_path):
+    import dataclasses
+
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(200)
+    wells = pd.DataFrame({
+        "Metadata_Plate": "P1", "Metadata_Well": [f"A{i:03d}" for i in range(200)],
+        "Metadata_Batch_Id": "BRD-K1", "Metadata_Solvent": "DMSO",
+        "Cells_AreaShape_A": x, "Cells_AreaShape_B": x + 0.6 * rng.standard_normal(200), "Cells_AreaShape_C": rng.standard_normal(200),
+    })
+    features = [c for c in wells if c.startswith("Cells_")]
+    normalized = bp.NormalizedProfiles(wells, wells, features, pd.Series({"P1": "L1"}))
+    config = dataclasses.replace(bp.load_config(config_path), bulk_dir=tmp_path)
+    kept = {}
+    for threshold in (0.9, 0.5):   # A and B correlate at about 0.85
+        config = dataclasses.replace(config, parameters={**config.parameters, "correlation_threshold": threshold})
+        bp.feature_select(config, normalized)
+        out = pd.read_parquet(tmp_path / f"{config.screen_name}_pooled_bulk_corrected_feature_selected.parquet")
+        kept[threshold] = [c for c in out if c.startswith("Cells_")]
+    assert kept[0.9] == features
+    assert len(kept[0.5]) == 2

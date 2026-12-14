@@ -1,16 +1,19 @@
 #!/bin/bash
 #
 # Run the full feature-processing pipeline, in order:
+#   0.convert_cytotable.ipynb            -> run first, on its own (see the convert_cytotable_*.sh scripts); not called by this script
 #   0b.merge_profiles.ipynb             -> one merged parquet per plate
 #   1.single_cell_qc.ipynb              -> one QC-annotations parquet per plate (via papermill)
 #   2.bulk_profiles_CHP134.ipynb STEPS=annotate  -> one annotated, QC-passed single-cell profile per plate
 #   2.bulk_profiles_CHP134.ipynb STEPS=aggregate -> per-plate aggregated (un-normalized) bulk profiles
 #   2.bulk_profiles_CHP134.ipynb STEPS=counts    -> cells per well (whole screen)
-#   2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize -> whole-screen bulk profiles and the well/plate correction tables
-#                         (the notebook runs all six steps top to bottom; screen_config_CHP134.yaml describes the screen)
-#   4b.single_cell_correct.ipynb        -> STAGE=stats: statistics of every normalized single cell, per plate
-#   5b.single_cell_feature_select.ipynb -> single-cell features selected on all cells' statistics (whole screen)
-#   4b.single_cell_correct.ipynb        -> STAGE=apply: corrected, normalized single cells per plate
+#   2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize,feature_select -> whole-screen bulk profiles and the well/plate correction tables
+#                         (the notebook runs all seven steps top to bottom; screen_config_CHP134.yaml describes the screen)
+# The single-cell steps below come in a follow-up pull request and are skipped until their notebooks are here. 4b is one
+# notebook that runs in two stages, because features are selected over every cell of the screen before any cell is written:
+#   4b.single_cell_correct.ipynb STAGE=stats   -> correct and normalize each plate's cells, keep only summary statistics
+#   5b.single_cell_feature_select.ipynb        -> select features from all plates' statistics (whole screen)
+#   4b.single_cell_correct.ipynb STAGE=apply   -> correct and normalize again, writing only the selected features
 #
 # Steps 2 and 3 run one plate per `python` invocation (PLATE_ID env var) rather
 # than looping over all plates inside a single long-lived process. Each plate's
@@ -213,7 +216,7 @@ fi
 # overwriting its output.
 # -----------------------------
 echo "======================================"
-echo "Step 3b: 2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize (whole screen)"
+echo "Step 3b: 2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize,feature_select (whole screen)"
 echo "======================================"
 
 # A failed aggregation or cell count would make 3b process a partial screen (or stale counts) without saying so, and
@@ -231,7 +234,7 @@ if [ ${#blocking_failures[@]} -gt 0 ] && [ -z "${ALLOW_PARTIAL:-}" ]; then
     failed_plates+=("pooled_bulk_processing:skipped")
 else
     echo ">>> Running pooled bulk processing for the whole screen"
-    STEPS=pool,correct,normalize python nbconverted/2.bulk_profiles_CHP134.py
+    STEPS=pool,correct,normalize,feature_select python nbconverted/2.bulk_profiles_CHP134.py
     exit_code=$?
 
     if [ "$exit_code" -ne 0 ]; then

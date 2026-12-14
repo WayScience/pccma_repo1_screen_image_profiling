@@ -10,8 +10,9 @@ themselves. The notebook `2.bulk_profiles_<cell line>` loads the file and calls 
     pool_plates(config)                 pool       whole screen: all plates in one table, empty wells and bad features dropped
     correct(config, pooled)             correct    whole screen: the control columns aligned and matched, the cell-count and
                                                    position effects subtracted; writes the correction tables
-    normalize(config, corrected)        normalize  whole screen: plate scaling on the corrected controls, inverse normal
-                                                   transform, feature selection; writes the bulk profiles
+    normalize(config, corrected)        normalize  whole screen: plate scaling on the corrected controls, then the inverse
+                                                   normal transform; writes the plate scales
+    feature_select(config, normalized)  feature_select  whole screen: feature selection; writes the bulk profiles
 
 The per-plate steps read PLATE_ID (process one plate per run, which keeps memory down) and OVERWRITE from the environment.
 """
@@ -66,6 +67,8 @@ class ScreenConfig:
     bulk_dir: pathlib.Path                # per-plate aggregates (written by aggregate) and every whole-screen output: counts, bulk profiles, correction tables
     annotated_glob: str
     per_plate_glob: str                   # the per-plate aggregates that pool reads
+    # the numerical settings of `correct` and `feature_select` (see PARAMETERS)
+    parameters: dict
 
     @property
     def raw_profile_dir(self) -> pathlib.Path:
@@ -73,6 +76,17 @@ class ScreenConfig:
         candidates = [pathlib.Path(d).expanduser() for d in self.raw_profile_dirs]
         return next((d for d in candidates if d.exists()), candidates[0])
 
+
+# the keys of `parameters`, and what each one sets
+PARAMETERS = {
+    "min_abs_coef_var": "correct: a feature must have |MAD / median| above this in the controls of every plate",
+    "cell_count_quantiles": "correct: [low, high] quantiles each plate's log cell counts are clipped to",
+    "n_backfit_iterations": "correct: median backfitting iterations for the row and column levels of the position map",
+    "n_bootstrap": "correct: bootstrap resamples for the standard error of each layout's amplitude",
+    "freq_cut": "feature_select: pycytominer frequency_threshold",
+    "unique_cut": "feature_select: pycytominer frequency_threshold",
+    "correlation_threshold": "feature_select: pycytominer correlation_threshold",
+}
 
 _PATH_FIELDS = ("platemap_dir", "qc_dir", "annotated_dir", "bulk_dir")
 _TUPLE_FIELDS = ("raw_profile_dirs", "platemap_columns", "annotate_join_on", "nuclei_location_columns")
@@ -92,6 +106,10 @@ def config_from_dict(raw: dict) -> ScreenConfig:
     values["raw_profile_dirs"] = tuple(pathlib.Path(d) for d in values["raw_profile_dirs"])
     if not values["raw_profile_dirs"]:
         raise ValueError("screen configuration: raw_profile_dirs is empty")
+    given = set(values["parameters"] or {})
+    if given != set(PARAMETERS):
+        raise ValueError(f"screen configuration: parameters: missing keys {sorted(set(PARAMETERS) - given)}, "
+                         f"unknown keys {sorted(given - set(PARAMETERS))}")
     return ScreenConfig(**values)
 
 
@@ -293,9 +311,12 @@ def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
     return output_file
 
 
-# ---- whole screen: pool, correct, normalize ----
-# The three steps hand the data to each other in memory: the saved correction tables are float32, so reading them back
-# would change the numbers slightly. `run_pooled_bulk_processing` runs all three.
+# ---- whole screen: pool, correct, normalize, feature_select ----
+# The four steps hand the data to each other in memory: the saved correction tables are float32, so reading them back
+# would change the numbers slightly. `run_pooled_bulk_processing` runs all four.
+WHOLE_SCREEN_STEPS = "pool,correct,normalize,feature_select"
+
+
 @dataclass
 class PooledProfiles:
     """What `pool_plates` returns: one row per well of every plate, before any correction."""
@@ -318,6 +339,16 @@ class CorrectedProfiles:
     corrected: np.ndarray             # values after the cell-count and position effects were subtracted (step 8)
     provisional: np.ndarray           # `matched` on the provisional plate scale
     provisional_scale: pd.DataFrame
+    layout_by_plate: pd.Series
+
+
+@dataclass
+class NormalizedProfiles:
+    """What `normalize` returns: both profile sets after plate scaling and the inverse normal transform, with all variant features."""
+
+    corrected: pd.DataFrame           # the main set
+    base: pd.DataFrame                # the set without the cell-count and position effects subtracted (no steps 7-8)
+    features: list                    # the variant features
     layout_by_plate: pd.Series
 
 
@@ -383,7 +414,7 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     correction tables that `4b.single_cell_correct` applies to every cell). Reads the cell counts from there too.
     """
     if pooled is None:
-        raise ValueError("`correct` needs the result of `pool_plates`: run the pool step in the same process (STEPS=pool,correct,normalize)")
+        raise ValueError(f"`correct` needs the result of `pool_plates`: run the pool step in the same process (STEPS={WHOLE_SCREEN_STEPS})")
     out_dir = config.bulk_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     screen_name, design = config.screen_name, pooled.design
@@ -402,7 +433,7 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     # step 5: variant filter
     is_control = bulk_utils.control_mask(profiles, query)
     stats = bulk_utils.plate_control_stats(profiles, features, is_control, PLATE_COLUMN)
-    features_kept, features_dropped = bulk_utils.variant_features(stats)
+    features_kept, features_dropped = bulk_utils.variant_features(stats, config.parameters["min_abs_coef_var"])
     print(f"dropped {len(features_dropped)} of {len(features)} features that do not vary in the DMSO wells of every plate")
     keep = [features.index(f) for f in features_kept]
     profiles = profiles.drop(columns=features_dropped)
@@ -428,7 +459,8 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     density, position, layout_labels, amplitudes = bulk_utils.estimate_effects(
         _with_values(profiles, features, provisional), features, log_n, query, PLATE_COLUMN, WELL_COLUMN, layout=layout,
         compound_columns=(min(design.interior_columns), max(design.interior_columns)), control_columns=design.control_columns,
-        n_rows=design.n_rows,
+        n_rows=design.n_rows, winsor=tuple(config.parameters["cell_count_quantiles"]),
+        n_backfit_iter=config.parameters["n_backfit_iterations"], n_boot=config.parameters["n_bootstrap"],
     )
     print(amplitudes.round(3).to_string(index=False))
     print(f"layouts: {layout_labels.nunique()}; wells with a density effect: {int((np.abs(density).sum(axis=1) > 0).sum())}; "
@@ -452,55 +484,63 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     return CorrectedProfiles(profiles, features, matched, corrected, provisional, provisional_scale, pooled.layout_by_plate)
 
 
-def normalize(config: ScreenConfig, corrected: CorrectedProfiles | None) -> None:
-    """Steps 9-11: normalize each plate on its corrected controls, rank-transform, select features, and write the bulk profiles.
+def normalize(config: ScreenConfig, corrected: CorrectedProfiles | None) -> NormalizedProfiles:
+    """Steps 9-10: normalize each plate on its corrected controls, then rank-transform every feature over the whole screen.
 
-    Two profile sets are written: the corrected set (the main output) and a base set that skips the cell-count and position
-    effects. The per-plate centre and scale (the constants for single cells) and the feature lists are written beside them.
+    Two profile sets are made: the corrected set (the main output) and a base set that skips the cell-count and position
+    effects. Writes the per-plate centre and scale of both (the constants for single cells). No feature is removed here.
     """
     if corrected is None:
-        raise ValueError("`normalize` needs the result of `correct`: run the correct step in the same process (STEPS=pool,correct,normalize)")
+        raise ValueError(f"`normalize` needs the result of `correct`: run the correct step in the same process (STEPS={WHOLE_SCREEN_STEPS})")
     out_dir = config.bulk_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    screen_name, query = config.screen_name, bulk_utils.NEGATIVE_CONTROL_QUERY
     profiles, features = corrected.profiles, corrected.features
-    output_file = out_dir / f"{screen_name}_pooled_bulk_corrected_feature_selected.parquet"   # corrected set (main)
-    base_output_file = out_dir / f"{screen_name}_pooled_bulk_base_feature_selected.parquet"   # without steps 7-8
 
     # step 9: normalize each plate on its (corrected) DMSO wells
-    final_scale = bulk_utils.plate_scale(_with_values(profiles, features, corrected.corrected), features, query, PLATE_COLUMN)
-    base_scale = corrected.provisional_scale
+    final_scale = bulk_utils.plate_scale(_with_values(profiles, features, corrected.corrected), features,
+                                         bulk_utils.NEGATIVE_CONTROL_QUERY, PLATE_COLUMN)
     plates = profiles[PLATE_COLUMN].to_numpy()
     normalized = bulk_utils.apply_plate_scale(corrected.corrected, plates, final_scale, features, PLATE_COLUMN)
-    base_normalized = corrected.provisional
     assert np.isfinite(normalized).all(), "non-finite values after normalization"
+    final_scale.to_parquet(out_dir / f"{config.screen_name}_correction_plate_scale_corrected.parquet", index=False)
+    corrected.provisional_scale.to_parquet(out_dir / f"{config.screen_name}_correction_plate_scale_base.parquet", index=False)
+    print(f"saved the plate scales to {out_dir}")
 
-    # steps 10-11: inverse normal transform, feature selection
+    # step 10: inverse normal transform (the base set is the matched values on the provisional scale)
     transformed = bulk_utils.inverse_normal_transform(_with_values(profiles, features, normalized), features)
-    base_transformed = bulk_utils.inverse_normal_transform(_with_values(profiles, features, base_normalized), features)
+    base_transformed = bulk_utils.inverse_normal_transform(_with_values(profiles, features, corrected.provisional), features)
     _report("10 inverse normal", transformed, features)
-    selected = bulk_utils.select_features(transformed, features)
-    selected_features = infer_cp_features(selected)
-    base_selected = bulk_utils.select_features(base_transformed, features)
-    base_selected_features = infer_cp_features(base_selected)
-    _report("11 feature selected (corrected)", selected, selected_features)
-    _report("11 feature selected (base)", base_selected, base_selected_features)
-    selected.to_parquet(output_file, index=False)
-    base_selected.to_parquet(base_output_file, index=False)
-    print(f"saved {output_file}\nsaved {base_output_file}")
+    return NormalizedProfiles(transformed, base_transformed, features, corrected.layout_by_plate)
 
-    final_scale.to_parquet(out_dir / f"{screen_name}_correction_plate_scale_corrected.parquet", index=False)
-    base_scale.to_parquet(out_dir / f"{screen_name}_correction_plate_scale_base.parquet", index=False)
+
+def feature_select(config: ScreenConfig, normalized: NormalizedProfiles | None) -> None:
+    """Step 11: select features over the whole screen, separately for the corrected and base sets, and write the bulk profiles.
+
+    The feature lists, the plate layouts and the control query are written beside them.
+    """
+    if normalized is None:
+        raise ValueError(f"`feature_select` needs the result of `normalize`: run the normalize step in the same process (STEPS={WHOLE_SCREEN_STEPS})")
+    out_dir, screen_name = config.bulk_dir, config.screen_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cutoffs = {name: config.parameters[name] for name in ("correlation_threshold", "freq_cut", "unique_cut")}
+    selected_features = {}
+    for name, profiles in (("corrected", normalized.corrected), ("base", normalized.base)):
+        selected = bulk_utils.select_features(profiles, normalized.features, **cutoffs)
+        selected_features[name] = infer_cp_features(selected)
+        _report(f"11 feature selected ({name})", selected, selected_features[name])
+        output_file = out_dir / f"{screen_name}_pooled_bulk_{name}_feature_selected.parquet"
+        selected.to_parquet(output_file, index=False)
+        print(f"saved {output_file}")
     (out_dir / f"{screen_name}_correction_features.json").write_text(json.dumps({
-        "variant_features": features,
-        "selected_bulk_corrected": selected_features,
-        "selected_bulk_base": base_selected_features,
-        "plate_layout": corrected.layout_by_plate.to_dict(),
-        "control_query": query,
+        "variant_features": normalized.features,
+        "selected_bulk_corrected": selected_features["corrected"],
+        "selected_bulk_base": selected_features["base"],
+        "plate_layout": normalized.layout_by_plate.to_dict(),
+        "control_query": bulk_utils.NEGATIVE_CONTROL_QUERY,
     }, indent=1))
-    print(f"saved the plate scales and feature lists to {out_dir}")
+    print(f"saved the feature lists to {out_dir}")
 
 
 def run_pooled_bulk_processing(config: ScreenConfig) -> None:
-    """Pool the plates, correct them and normalize them: `pool_plates`, `correct` and `normalize` in one go."""
-    normalize(config, correct(config, pool_plates(config)))
+    """Run the four whole-screen steps in one go: `pool_plates`, `correct`, `normalize` and `feature_select`."""
+    feature_select(config, normalize(config, correct(config, pool_plates(config))))
