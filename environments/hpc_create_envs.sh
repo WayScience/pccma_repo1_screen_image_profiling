@@ -15,8 +15,9 @@
 # Existing environments are updated in place (mamba env update); missing ones are created.
 # The conda environments come from the *.yml files, and the uv environments from every
 # subfolder with a pyproject.toml (e.g., preprocessing/), synced exactly to their uv.lock.
-# preprocessing_env.yml is the original conda environment CHP-134 and SK-N-AS were processed with (kept as is);
-# new screens use the preprocessing uv environment.
+# preprocessing_env.yml is the original conda environment CHP-134 and SK-N-AS were first processed with (kept as is).
+# The profiling environment is the uv project at the repository root, which this script does not create: also run
+# `uv sync --locked` there.
 
 # run from the directory this script lives in so the *.yml files are found
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
