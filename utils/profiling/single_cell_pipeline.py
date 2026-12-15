@@ -50,9 +50,9 @@ def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, 
     plates = _screen_plates(tables)
     only = os.environ.get("PLATE_ID", "").replace(" ", "_")
     if only:
-        if only not in plates:
-            raise ValueError(f"PLATE_ID {only} is not in the correction tables of {config.screen_name}")
-        plates = [only]
+        if only not in plates:   # e.g. a plate that a run with ALLOW_PARTIAL=1 left out of the bulk profiles
+            print(f"Skipping {only}: it is not in the correction tables of {config.screen_name}")
+        plates = [only] if only in plates else []
     overwrite = os.environ.get("OVERWRITE", "").strip().lower() in ("1", "true", "yes")
     config.single_cell_dir.mkdir(parents=True, exist_ok=True)
     done = ", ".join(operation.__name__ for operation in operations)
@@ -100,8 +100,12 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     settings = dict(config.single_cell_parameters)
     result = single_cell_utils.select_features(stats, **settings)
     print(f"selected {len(result['selected'])} of {len(stats['features'])} features; dropped by step: {result['dropped']}")
+    if result["unique_ratio_inconclusive"]:
+        print(f"kept {len(result['unique_ratio_inconclusive'])} features whose number of distinct values could not be decided "
+              f"(see single_cell_utils.select_features): {result['unique_ratio_inconclusive'][:5]}")
     output_file = _selected_features_file(config, variant)
-    output_file.write_text(json.dumps({"selected": result["selected"], "dropped_by_step": result["dropped"], "parameters": settings,
+    output_file.write_text(json.dumps({"selected": result["selected"], "dropped_by_step": result["dropped"],
+                                       "unique_ratio_inconclusive": result["unique_ratio_inconclusive"], "parameters": settings,
                                        "n_cells": stats["n_cells"], "plates": list(files)}, indent=1))
     print(f"saved {output_file}")
     return output_file

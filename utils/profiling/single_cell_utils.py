@@ -242,12 +242,11 @@ def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50
             "value_counts": count_values(matrix, features)}
 
 
-def count_values(matrix: np.ndarray, features: list, n_first: int = 20_000, max_distinct: int = 20_000, n_common: int = 50) -> dict:
-    """Count how often each value occurs, for the features with repeated values (the frequency filter needs this).
+def count_values(matrix: np.ndarray, features: list, max_distinct: int = 20_000, n_common: int = 50) -> dict:
+    """Count how often each value occurs in each feature, for the frequency filter.
 
-    Most features are continuous: nearly every cell has its own value, so counting them is slow and tells nothing. A feature
-    is counted only if, in the first ``n_first`` cells, fewer than half the values are distinct or one value makes up more
-    than 1%.
+    Every feature is counted over every cell. Keeping every count of a continuous feature would take too much space, so
+    a feature with more than ``max_distinct`` distinct values keeps only its ``n_common`` most common values.
 
     Parameters
     ----------
@@ -255,10 +254,8 @@ def count_values(matrix: np.ndarray, features: list, n_first: int = 20_000, max_
         Cells x features.
     features : list of str
         The names of the columns.
-    n_first : int
-        How many cells to look at to decide which features to count.
     max_distinct, n_common : int
-        With more than ``max_distinct`` distinct values, only the ``n_common`` most common ones are kept.
+        See above.
 
     Returns
     -------
@@ -267,12 +264,7 @@ def count_values(matrix: np.ndarray, features: list, n_first: int = 20_000, max_
         ``complete``: whether ``counts`` has every value}.
     """
     out = {}
-    first_cells = np.asarray(matrix[:n_first])
     for j, feature in enumerate(features):
-        counts = pd.Series(first_cells[:, j]).value_counts()
-        n_cells = counts.sum()
-        if n_cells == 0 or (len(counts) / n_cells >= 0.5 and counts.iloc[0] / n_cells <= 0.01):
-            continue
         counts = pd.Series(np.asarray(matrix[:, j])).value_counts()
         complete = len(counts) <= max_distinct
         out[feature] = {"counts": counts if complete else counts.head(n_common), "n_distinct": len(counts), "complete": complete}
@@ -290,8 +282,9 @@ def combine_statistics(plates: list) -> dict:
     Returns
     -------
     dict
-        The same statistics, for all cells. Where a plate's value counts are not complete, ``n_distinct`` is the sum over the
-        plates, which counts a value again for every plate it occurs on.
+        The same statistics, for all cells. When every plate has all of a feature's value counts, they are exact. Otherwise
+        the counts are the sum of each plate's most common values, and the number of distinct values is only known to be
+        between ``n_distinct_low`` (the most on one plate) and ``n_distinct`` (the sum over plates).
     """
     features = plates[0]["features"]
     if any(plate["features"] != features for plate in plates):
@@ -300,13 +293,13 @@ def combine_statistics(plates: list) -> dict:
 
     value_counts = {}
     for feature in features:
-        parts = [plate["value_counts"][feature] for plate in plates if feature in plate["value_counts"]]
-        if not parts:
-            continue
+        parts = [plate["value_counts"][feature] for plate in plates]
         counts = pd.concat([part["counts"] for part in parts]).groupby(level=0).sum()
-        complete = all(part["complete"] for part in parts)
-        n_distinct = len(counts) if complete else sum(part["n_distinct"] for part in parts)
-        value_counts[feature] = {"counts": counts, "n_distinct": n_distinct, "complete": complete}
+        if all(part["complete"] for part in parts):
+            value_counts[feature] = {"counts": counts, "n_distinct": len(counts), "n_distinct_low": len(counts)}
+        else:
+            value_counts[feature] = {"counts": counts, "n_distinct": sum(part["n_distinct"] for part in parts),
+                                     "n_distinct_low": max(part["n_distinct"] for part in parts)}
     return {"features": features, **combined, "value_counts": value_counts}
 
 
@@ -316,7 +309,7 @@ def has_frequent_value(value_counts: dict, n_cells: int, freq_cut: float, unique
     Parameters
     ----------
     value_counts : dict
-        One feature's entry from `count_values` or `combine_statistics`.
+        One feature's entry from `combine_statistics`.
     n_cells : int
         The number of cells.
     freq_cut : float
@@ -367,7 +360,13 @@ def table_with_same_correlations(statistics: dict) -> pd.DataFrame:
 def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_variance: float, correlation_threshold: float) -> dict:
     """Select features as ``pycytominer.feature_select`` would on a table of all cells.
 
-    The one possible difference: of two features that are exact copies of each other, either one may be kept.
+    It can differ in three ways, all rare:
+
+    - Of two features that are exact copies of each other, either one may be kept.
+    - For a feature with more than 20,000 distinct values on a plate, only the 50 most common values of that plate are
+      counted, so the frequency ratio may be off when a value is common on some plates but not among the 50 on others.
+    - For such a feature, the number of distinct values over all cells is not known exactly (see `combine_statistics`).
+      If the cut-off falls within its bounds, the feature is kept and listed in ``unique_ratio_inconclusive``.
 
     Parameters
     ----------
@@ -380,12 +379,16 @@ def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_va
     -------
     dict
         ``selected``: the features to keep. ``dropped``: how many features each filter dropped, in the order they ran.
+        ``unique_ratio_inconclusive``: the features kept because their number of distinct values is uncertain (see above).
     """
     n_cells, value_counts = statistics["n_cells"], statistics["value_counts"]
     missing = [feature for feature, n in zip(statistics["features"], statistics["n_missing"]) if n > 0]
-    frequent = [feature for feature in value_counts
+    frequent = [feature for feature in statistics["features"]
                 if feature not in missing and has_frequent_value(value_counts[feature], n_cells, freq_cut, unique_cut)]
     dropped = {"drop_na_columns": len(missing), "frequency_threshold": len(frequent)}
+    inconclusive = [feature for feature in statistics["features"]
+                    if feature not in missing + frequent
+                    and value_counts[feature]["n_distinct_low"] / n_cells < unique_cut <= value_counts[feature]["n_distinct"] / n_cells]
 
     table = table_with_same_correlations(statistics).drop(columns=missing + frequent)
     for operation in ("blocklist", "variance_threshold", "correlation_threshold"):
@@ -393,4 +396,4 @@ def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_va
         table = feature_select(table, features=list(table), operation=operation,
                                min_variance=min_variance, corr_threshold=correlation_threshold)
         dropped[operation] = n_before - table.shape[1]
-    return {"selected": list(table), "dropped": dropped}
+    return {"selected": list(table), "dropped": dropped, "unique_ratio_inconclusive": inconclusive}

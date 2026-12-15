@@ -80,6 +80,7 @@ def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold
         "mostly_zero": np.where(rng.random(n_cells) < 0.99, 0, rng.normal(size=n_cells)),
         "tiny_variance": 1e-4 * rng.normal(size=n_cells),
         "has_missing": np.where(np.arange(n_cells) == 0, np.nan, rng.normal(size=n_cells)),
+        "zero_or_one_on_first_plate": np.where(np.arange(n_cells) < 1000, np.arange(n_cells) % 2, rng.normal(size=n_cells)),
     }).astype(np.float32)
     features = list(cells)
 
@@ -94,4 +95,4 @@ def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold
         freq_cut=0.05, unique_cut=0.001, min_variance=1e-6, correlation_threshold=correlation_threshold)
 
     assert result["selected"] == list(expected.columns)
-    assert len(result["selected"]) == (4 if correlation_threshold == 0.9 else 3)
+    assert len(result["selected"]) == (5 if correlation_threshold == 0.9 else 4)

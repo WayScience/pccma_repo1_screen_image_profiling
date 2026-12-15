@@ -20,7 +20,7 @@ conda init bash
 conda activate pccma_repo1_preprocessing_env
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:$LD_LIBRARY_PATH"
 
-plate_id=$1
+plate_id=${1:?usage: STEPS=<step> sbatch run_single_cell_hpc_child.sh <plate_id>}
 : "${STEPS:?set STEPS=correct_normalize_summarize or STEPS=correct_normalize_write}"
 
 PLATE_ID="$plate_id" STEPS="$STEPS" OVERWRITE="${OVERWRITE:-}" python nbconverted/3.single_cell_profiles_SKNAS.py
