@@ -8,7 +8,8 @@ For a cell in well w of plate p, with value x in the annotated (quality-controll
 The bulk steps computed these constants (see `load_tables`), and the bulk profiles use the same ones.
 
 A screen has too many cells to load at once, so feature selection works in three parts: `summarize_cells` reduces each
-plate to a few statistics, `combine_statistics` adds the plates up, and `select_features` runs pycytominer's filters.
+plate to a few statistics and a random sample of its cells, `combine_statistics` adds the plates up, and `select_features`
+runs pycytominer's filters.
 """
 import json
 import pathlib
@@ -188,13 +189,15 @@ def write_plate(annotated_path, tables: dict, features: list, operations: list, 
 
 # ---- feature selection over every cell ----
 
-def summarize_plate(annotated_path, tables: dict, features: list, operations: list, scratch_dir=None) -> dict:
+def summarize_plate(annotated_path, tables: dict, features: list, operations: list, n_sample: int, scratch_dir=None) -> dict:
     """Run the operations on every cell of one plate and return statistics of the cells (see `summarize_cells`).
 
     Parameters
     ----------
     annotated_path, tables, features, operations
         See `process_plate`.
+    n_sample : int
+        See `summarize_cells`.
     scratch_dir : path, optional
         Where the temporary array goes (default: the system's temporary folder).
 
@@ -205,12 +208,12 @@ def summarize_plate(annotated_path, tables: dict, features: list, operations: li
     """
     with tempfile.TemporaryDirectory(dir=scratch_dir) as folder:
         matrix, _ = process_plate(annotated_path, tables, features, operations, pathlib.Path(folder) / "matrix")
-        statistics = summarize_cells(matrix, features)
+        statistics = summarize_cells(matrix, features, n_sample)
         del matrix
     return statistics
 
 
-def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50_000) -> dict:
+def summarize_cells(matrix: np.ndarray, features: list, n_sample: int, cells_per_read: int = 50_000) -> dict:
     """The statistics of a plate's cells that feature selection needs. Those of several plates can be added up.
 
     Parameters
@@ -219,6 +222,9 @@ def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50
         Cells x features.
     features : list of str
         The names of the columns.
+    n_sample : int
+        How many cells to keep, chosen at random (the same choice every run), for pycytominer's frequency filter. That filter
+        needs the cells' values, not statistics of them.
     cells_per_read : int
         How many cells to load at a time.
 
@@ -228,7 +234,7 @@ def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50
         ``features``, ``n_cells``, and per feature ``n_missing`` and ``sum``.
         ``products``: features x features, the sum over cells of one feature times the other. With the sums and the number
         of cells, it gives every variance and correlation.
-        ``value_counts``: see `count_values`.
+        ``sample``: ``n_sample`` cells x features (all cells if the plate has fewer).
     """
     n_features = len(features)
     n_missing, total, products = np.zeros(n_features, dtype=int), np.zeros(n_features), np.zeros((n_features, n_features))
@@ -238,41 +244,13 @@ def summarize_cells(matrix: np.ndarray, features: list, cells_per_read: int = 50
         cells = np.nan_to_num(cells, nan=0.0)   # a feature with a missing value is dropped later, so its sums do not matter
         total += cells.sum(axis=0, dtype=np.float64)
         products += cells.T @ cells
+    sample = np.random.default_rng(0).choice(len(matrix), size=min(n_sample, len(matrix)), replace=False)
     return {"features": list(features), "n_cells": len(matrix), "n_missing": n_missing, "sum": total, "products": products,
-            "value_counts": count_values(matrix, features)}
-
-
-def count_values(matrix: np.ndarray, features: list, max_distinct: int = 20_000, n_common: int = 50) -> dict:
-    """Count how often each value occurs in each feature, for the frequency filter.
-
-    Every feature is counted over every cell. Keeping every count of a continuous feature would take too much space, so
-    a feature with more than ``max_distinct`` distinct values keeps only its ``n_common`` most common values.
-
-    Parameters
-    ----------
-    matrix : np.ndarray
-        Cells x features.
-    features : list of str
-        The names of the columns.
-    max_distinct, n_common : int
-        See above.
-
-    Returns
-    -------
-    dict
-        Feature -> {``counts``: value -> number of cells (pd.Series), ``n_distinct``: number of distinct values,
-        ``complete``: whether ``counts`` has every value}.
-    """
-    out = {}
-    for j, feature in enumerate(features):
-        counts = pd.Series(np.asarray(matrix[:, j])).value_counts()
-        complete = len(counts) <= max_distinct
-        out[feature] = {"counts": counts if complete else counts.head(n_common), "n_distinct": len(counts), "complete": complete}
-    return out
+            "sample": np.asarray(matrix[np.sort(sample)])}
 
 
 def combine_statistics(plates: list) -> dict:
-    """Add up the statistics of all plates.
+    """Add up the statistics of all plates, and pool their samples of cells.
 
     Parameters
     ----------
@@ -282,49 +260,14 @@ def combine_statistics(plates: list) -> dict:
     Returns
     -------
     dict
-        The same statistics, for all cells. When every plate has all of a feature's value counts, they are exact. Otherwise
-        the counts are the sum of each plate's most common values, and the number of distinct values is only known to be
-        between ``n_distinct_low`` (the most on one plate) and ``n_distinct`` (the sum over plates).
+        The same statistics, for all cells.
     """
     features = plates[0]["features"]
     if any(plate["features"] != features for plate in plates):
         raise ValueError("the plates' statistics are for different features; rerun correct_normalize_summarize with OVERWRITE=1")
     combined = {key: sum(plate[key] for plate in plates) for key in ("n_cells", "n_missing", "sum", "products")}
-
-    value_counts = {}
-    for feature in features:
-        parts = [plate["value_counts"][feature] for plate in plates]
-        counts = pd.concat([part["counts"] for part in parts]).groupby(level=0).sum()
-        if all(part["complete"] for part in parts):
-            value_counts[feature] = {"counts": counts, "n_distinct": len(counts), "n_distinct_low": len(counts)}
-        else:
-            value_counts[feature] = {"counts": counts, "n_distinct": sum(part["n_distinct"] for part in parts),
-                                     "n_distinct_low": max(part["n_distinct"] for part in parts)}
-    return {"features": features, **combined, "value_counts": value_counts}
-
-
-def has_frequent_value(value_counts: dict, n_cells: int, freq_cut: float, unique_cut: float) -> bool:
-    """pycytominer's ``frequency_threshold`` for one feature, from its value counts instead of its values.
-
-    Parameters
-    ----------
-    value_counts : dict
-        One feature's entry from `combine_statistics`.
-    n_cells : int
-        The number of cells.
-    freq_cut : float
-        Drop the feature if the second most common value / the most common value is below this.
-    unique_cut : float
-        Drop the feature if distinct values / cells is below this.
-
-    Returns
-    -------
-    bool
-        Whether to drop the feature.
-    """
-    most_common = value_counts["counts"].nlargest(2)
-    frequency_ratio = most_common.iloc[1] / most_common.iloc[0] if len(most_common) == 2 else 0
-    return frequency_ratio < freq_cut or value_counts["n_distinct"] / n_cells < unique_cut
+    sample = pd.DataFrame(np.vstack([plate["sample"] for plate in plates]), columns=features)
+    return {"features": features, **combined, "sample": sample}
 
 
 def table_with_same_correlations(statistics: dict) -> pd.DataFrame:
@@ -358,15 +301,11 @@ def table_with_same_correlations(statistics: dict) -> pd.DataFrame:
 
 
 def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_variance: float, correlation_threshold: float) -> dict:
-    """Select features as ``pycytominer.feature_select`` would on a table of all cells.
+    """Select features with ``pycytominer.feature_select``.
 
-    It can differ in three ways, all rare:
-
-    - Of two features that are exact copies of each other, either one may be kept.
-    - For a feature with more than 20,000 distinct values on a plate, only the 50 most common values of that plate are
-      counted, so the frequency ratio may be off when a value is common on some plates but not among the 50 on others.
-    - For such a feature, the number of distinct values over all cells is not known exactly (see `combine_statistics`).
-      If the cut-off falls within its bounds, the feature is kept and listed in ``unique_ratio_inconclusive``.
+    The frequency filter runs on the sample of cells from every plate. The variance and correlation filters run on a table
+    with the variances and correlations of all cells (`table_with_same_correlations`), so they give the same result as on
+    all cells, except that of two features that are exact copies of each other, either one may be kept.
 
     Parameters
     ----------
@@ -379,21 +318,19 @@ def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_va
     -------
     dict
         ``selected``: the features to keep. ``dropped``: how many features each filter dropped, in the order they ran.
-        ``unique_ratio_inconclusive``: the features kept because their number of distinct values is uncertain (see above).
     """
-    n_cells, value_counts = statistics["n_cells"], statistics["value_counts"]
     missing = [feature for feature, n in zip(statistics["features"], statistics["n_missing"]) if n > 0]
-    frequent = [feature for feature in statistics["features"]
-                if feature not in missing and has_frequent_value(value_counts[feature], n_cells, freq_cut, unique_cut)]
-    dropped = {"drop_na_columns": len(missing), "frequency_threshold": len(frequent)}
-    inconclusive = [feature for feature in statistics["features"]
-                    if feature not in missing + frequent
-                    and value_counts[feature]["n_distinct_low"] / n_cells < unique_cut <= value_counts[feature]["n_distinct"] / n_cells]
+    dropped = {"drop_na_columns": len(missing)}
 
-    table = table_with_same_correlations(statistics).drop(columns=missing + frequent)
+    sample = statistics["sample"].drop(columns=missing)
+    frequent = set(sample) - set(feature_select(sample, features=list(sample), operation="frequency_threshold",
+                                                freq_cut=freq_cut, unique_cut=unique_cut))
+    dropped["frequency_threshold"] = len(frequent)
+
+    table = table_with_same_correlations(statistics).drop(columns=missing + sorted(frequent))
     for operation in ("blocklist", "variance_threshold", "correlation_threshold"):
         n_before = table.shape[1]
         table = feature_select(table, features=list(table), operation=operation,
                                min_variance=min_variance, corr_threshold=correlation_threshold)
         dropped[operation] = n_before - table.shape[1]
-    return {"selected": list(table), "dropped": dropped, "unique_ratio_inconclusive": inconclusive}
+    return {"selected": list(table), "dropped": dropped}

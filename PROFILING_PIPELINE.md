@@ -155,15 +155,12 @@ Feature selection uses every cell without pooling them:
 
 | Stage | What happens | Output |
 |---|---|---|
-| `correct_normalize_summarize` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate statistics: cell count, per-feature sum and NaN count, the cross-product matrix, and every feature's value counts | one `.pkl` per plate |
-| `feature_select` (screen) | Add up the plates' statistics, then run in order: `drop_na_columns` (any missing value), `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01), the default `blocklist`, `variance_threshold` (`min_variance` 1e-6), `correlation_threshold` (0.9). The first two are computed from the statistics; the last three are `pycytominer.feature_select`, run on a small table whose features have the same variances and correlations as over all cells | selected-features JSON |
+| `correct_normalize_summarize` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate statistics: cell count, per-feature sum and NaN count, the cross-product matrix, and a random sample of cells | one `.pkl` per plate |
+| `feature_select` (screen) | Add up the plates' statistics and pool their samples, then run in order: `drop_na_columns` (any missing value), `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01) on the pooled sample, the default `blocklist`, `variance_threshold` (`min_variance` 1e-6) and `correlation_threshold` (0.9). The last four are `pycytominer.feature_select`; the variance and correlation filters run on a small table whose features have the same variances and correlations as over all cells | selected-features JSON |
 | `correct_normalize_write` (per plate) | Read only the selected features, correct and normalize the cells the same way, write float32 (metadata columns kept) | one parquet per plate |
 
-This selects the same features as `pycytominer.feature_select` on a table of all cells, with three rare exceptions (see `select_features` in `single_cell_utils.py`).
-Of two features that are exact copies of each other, either one may be kept.
-A feature with more than 20,000 distinct values on a plate keeps only that plate's 50 most common values, so its frequency ratio can be off.
-For such a feature the number of distinct values over all cells is only known within bounds; if the `unique_cut` falls within them, the feature is kept and listed under `unique_ratio_inconclusive` in the selected-features JSON.
-It was checked on made-up cells (`tests/test_single_cell.py`) and, using the wells of the bulk profiles in place of cells, on all ~2,580 features of both screens.
+The frequency filter runs on a random sample of each plate's cells (`cells_sampled_per_plate`, 10,000), the same sample every run, because it needs the cells' values.
+The variance and correlation filters give the same result as `pycytominer.feature_select` on a table of all cells, except that of two features that are exact copies of each other, either one may be kept.
 
 ## Checks
 

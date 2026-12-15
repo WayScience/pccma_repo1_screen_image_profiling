@@ -93,6 +93,7 @@ PARAMETERS = {
 
 # the keys of `single_cell_parameters`
 SINGLE_CELL_PARAMETERS = {
+    "cells_sampled_per_plate": "the sample of cells the frequency filter runs on",
     "freq_cut": "pycytominer frequency_threshold",
     "unique_cut": "pycytominer frequency_threshold",
     "min_variance": "pycytominer variance_threshold",

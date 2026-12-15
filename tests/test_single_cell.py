@@ -89,7 +89,7 @@ def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold
         operation=["drop_na_columns", "blocklist", "frequency_threshold", "variance_threshold", "correlation_threshold"],
     )
     plates = [cells[:1000], cells[1000:2000], cells[2000:]]
-    statistics = [single_cell_utils.summarize_cells(plate.to_numpy(), features) for plate in plates]
+    statistics = [single_cell_utils.summarize_cells(plate.to_numpy(), features, n_sample=1000) for plate in plates]
     result = single_cell_utils.select_features(
         single_cell_utils.combine_statistics(statistics),
         freq_cut=0.05, unique_cut=0.001, min_variance=1e-6, correlation_threshold=correlation_threshold)

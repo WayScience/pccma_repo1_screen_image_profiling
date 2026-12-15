@@ -78,7 +78,9 @@ def summarize_cells(config: ScreenConfig, operations: list) -> None:
     features = tables["features"]
 
     def process(annotated_path, output_path):
-        stats = single_cell_utils.summarize_plate(annotated_path, tables, features, operations, scratch_dir=os.environ.get("SCRATCH_DIR"))
+        stats = single_cell_utils.summarize_plate(annotated_path, tables, features, operations,
+                                                  config.single_cell_parameters["cells_sampled_per_plate"],
+                                                  scratch_dir=os.environ.get("SCRATCH_DIR"))
         partial = output_path.with_name(output_path.name + ".partial")
         partial.write_bytes(pickle.dumps(stats))
         partial.replace(output_path)
@@ -98,14 +100,11 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     stats = single_cell_utils.combine_statistics([pickle.loads(f.read_bytes()) for f in files.values()])
     print(f"{stats['n_cells']:,} cells x {len(stats['features'])} features from {len(files)} plates")
     settings = dict(config.single_cell_parameters)
-    result = single_cell_utils.select_features(stats, **settings)
+    result = single_cell_utils.select_features(stats, **{k: v for k, v in settings.items() if k != "cells_sampled_per_plate"})
     print(f"selected {len(result['selected'])} of {len(stats['features'])} features; dropped by step: {result['dropped']}")
-    if result["unique_ratio_inconclusive"]:
-        print(f"kept {len(result['unique_ratio_inconclusive'])} features whose number of distinct values could not be decided "
-              f"(see single_cell_utils.select_features): {result['unique_ratio_inconclusive'][:5]}")
     output_file = _selected_features_file(config, variant)
     output_file.write_text(json.dumps({"selected": result["selected"], "dropped_by_step": result["dropped"],
-                                       "unique_ratio_inconclusive": result["unique_ratio_inconclusive"], "parameters": settings,
+                                       "parameters": settings,
                                        "n_cells": stats["n_cells"], "plates": list(files)}, indent=1))
     print(f"saved {output_file}")
     return output_file
