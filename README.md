@@ -2,6 +2,11 @@
 
 This repository holds all of the pipelines and workflows for image analysis and image-based profiling for REPO1 drug screen for specific pediatric cancer cell lines.
 
+## Profiling pipeline
+
+Each screen's `3.process_features` folder turns the CellProfiler measurements into bulk and single-cell profiles, and its README describes every step: [CHP-134](./CHP-134_repo1_screen/3.process_features/README.md), [SK-N-AS](./SK-N-AS_repo1_screen/3.process_features/README.md).
+[PROFILING_PIPELINE.md](./PROFILING_PIPELINE.md) has the full methods and settings.
+
 ## Environments
 
 The environments are in the [environments](./environments/) folder.
