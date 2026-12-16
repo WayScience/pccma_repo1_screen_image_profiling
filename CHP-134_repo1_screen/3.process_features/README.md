@@ -136,7 +136,7 @@ Features are selected over all cells of the screen (12.7 million cells in the Oc
 So the cells are processed twice:
 
 - **4a. `correct_normalize_summarize`**, per plate, corrects and normalizes every cell and keeps only what feature selection needs: sums and cross-products of the features (for the variance and correlation filters), and a fixed random sample of 10,000 cells (for the frequency filter).
-- **4b. `feature_select`**, for the whole screen, adds up the plates' statistics and runs pycytominer's filters: missing values, frequency, blocklist, variance and correlation above 0.9.
+- **4b. `feature_select`**, for the whole screen, adds up the plates' statistics and runs pycytominer's filters: missing or infinite values, frequency, blocklist, variance and correlation above 0.9.
   The variance and correlation filters give the same result as on all cells together, except that of two features that are exact copies, either one may be kept.
 - **4c. `correct_normalize_write`**, per plate, corrects and normalizes every cell again and writes the selected features, with every metadata column.
 

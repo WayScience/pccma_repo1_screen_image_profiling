@@ -91,6 +91,17 @@ def test_a_small_variance_survives_a_large_mean():
     assert variance == pytest.approx(cells[:, 0].astype(np.float64).var(), rel=1e-3)
 
 
+def test_an_infinite_value_drops_only_its_feature():
+    cells = np.array([[0, 1, 2], [1, 2, 4], [2, 4, 3], [3, 3, 1]], dtype=np.float32)
+    cells[0, 0] = np.inf
+    statistics = single_cell_utils.summarize_cells(cells, ["Cells_A", "Cells_B", "Cells_C"], n_sample=4)
+    assert list(statistics["n_missing"]) == [1, 0, 0]
+    assert np.isfinite(statistics["products"]).all()
+    selected = single_cell_utils.select_features(single_cell_utils.combine_statistics([statistics]), freq_cut=0.5, unique_cut=0.01, min_variance=0,
+                                                 correlation_threshold=1.0)["selected"]
+    assert selected == ["Cells_B", "Cells_C"]
+
+
 @pytest.mark.parametrize("correlation_threshold", [0.9, 0.5])
 def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold):
     rng = np.random.default_rng(0)

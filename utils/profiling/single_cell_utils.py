@@ -231,7 +231,7 @@ def summarize_cells(matrix: np.ndarray, features: list, n_sample: int, cells_per
     Returns
     -------
     dict
-        ``features``, ``n_cells``, and per feature ``n_missing`` and ``sum``.
+        ``features``, ``n_cells``, and per feature ``n_missing`` (missing or infinite values) and ``sum``.
         ``products``: features x features, the sum over cells of one feature times the other. With the sums and the number
         of cells, it gives every variance and correlation.
         ``sample``: ``n_sample`` cells x features (all cells if the plate has fewer). ``n_sample``: the setting it was taken with.
@@ -240,9 +240,10 @@ def summarize_cells(matrix: np.ndarray, features: list, n_sample: int, cells_per
     n_missing, total, products = np.zeros(n_features, dtype=int), np.zeros(n_features), np.zeros((n_features, n_features))
     for start in range(0, len(matrix), cells_per_read):
         cells = np.asarray(matrix[start:start + cells_per_read])
-        n_missing += np.isnan(cells).sum(axis=0)
+        n_missing += (~np.isfinite(cells)).sum(axis=0)   # infinity counts as missing too
         # float64 before multiplying: in float32, a feature with a small variance relative to its mean loses that variance
-        cells = np.nan_to_num(cells.astype(np.float64), nan=0.0)   # a feature with a missing value is dropped later anyway
+        # A feature with a missing or infinite value is dropped later anyway; zero keeps it from overflowing the others
+        cells = np.nan_to_num(cells.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
         total += cells.sum(axis=0, dtype=np.float64)
         products += cells.T @ cells
     sample = np.random.default_rng(0).choice(len(matrix), size=min(n_sample, len(matrix)), replace=False)
