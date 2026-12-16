@@ -66,6 +66,31 @@ def test_the_three_steps_in_order(config, tmp_path):
     assert profiles.Cells_A.tolist() == [3, 4, 2, 4]
 
 
+def test_writing_stops_for_a_file_with_other_features(config, tmp_path):
+    operations = [correct_cells, normalize_cells]
+    single_cell_pipeline.summarize_cells(config, operations)
+    single_cell_pipeline.feature_select(config)
+    pd.DataFrame({"Metadata_Well": ["A02"], "Cells_Old": [1.0]}).to_parquet(tmp_path / "P1_sc_corrected_feature_selected.parquet")
+    with pytest.raises(ValueError, match="OVERWRITE=1"):
+        single_cell_pipeline.write_cells(config, operations)
+
+
+def test_feature_selection_stops_if_the_sample_size_changed(config):
+    single_cell_pipeline.summarize_cells(config, [correct_cells, normalize_cells])
+    settings = {**config.single_cell_parameters, "cells_sampled_per_plate": 5}
+    with pytest.raises(ValueError, match="cells_sampled_per_plate = 5"):
+        single_cell_pipeline.feature_select(dataclasses.replace(config, single_cell_parameters=settings))
+
+
+def test_a_small_variance_survives_a_large_mean():
+    rng = np.random.default_rng(0)
+    cells = np.column_stack([1 + 0.001 * rng.normal(size=50_000), rng.normal(size=50_000)]).astype(np.float32)
+    statistics = single_cell_utils.summarize_cells(cells, ["Cells_Small_Variance", "Cells_Other"], n_sample=1000)
+    mean = statistics["sum"][0] / len(cells)
+    variance = statistics["products"][0, 0] / len(cells) - mean ** 2
+    assert variance == pytest.approx(cells[:, 0].astype(np.float64).var(), rel=1e-3)
+
+
 @pytest.mark.parametrize("correlation_threshold", [0.9, 0.5])
 def test_feature_selection_equals_pycytominer_on_all_cells(correlation_threshold):
     rng = np.random.default_rng(0)

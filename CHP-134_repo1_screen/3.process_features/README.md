@@ -45,6 +45,13 @@ Everything is written to `data/` in this folder; nothing is copied to the bandic
 
 Each plate runs in its own Python process, so its memory is released before the next plate starts.
 A step that fails is listed at the end of the run, and the steps that need its output are skipped.
+If QC or aggregation fails for any plate, or the cell counts fail, steps 3b and 4 are skipped, unless `ALLOW_PARTIAL=1`.
+
+The per-plate steps reuse a plate's existing output, so rerun with `OVERWRITE=1` after changing what they depend on:
+
+- after the bulk correction tables change (step 3b reran with other data or settings), for every later per-plate step;
+- after changing `cells_sampled_per_plate`, for step 4a (step 4b stops until then);
+- after any change to the selected single-cell features, for step 4c (it stops for a plate whose file has other features).
 The notebooks can also be run on their own: `STEPS` picks the steps, and `PLATE_ID` limits a per-plate step to one plate.
 
 ## The steps in detail

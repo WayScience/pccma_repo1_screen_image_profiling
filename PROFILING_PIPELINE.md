@@ -58,6 +58,7 @@ Everything the pipeline writes goes to the screen's `3.process_features/data/` f
 
 The per-plate steps skip plates that already have output (`OVERWRITE=1` redoes them); the counts step recounts every plate that has an annotated profile; the pooled steps always recompute and overwrite their output.
 After the bulk correction tables change, rerun the single-cell steps with `OVERWRITE=1`, since they skip finished plates.
+The single-cell steps stop rather than reuse output made with other settings: feature selection stops if a plate's statistics used another `cells_sampled_per_plate`, and writing the cells stops for a plate whose file has other features than the current selection.
 
 ### Syncing to the mount (only when asked)
 
@@ -117,7 +118,7 @@ The notebook runs this as four steps that hand the data to each other in memory:
 
 The base set skips steps 7-8.
 
-3b stops if a plate listed in the screen's `barcode_platemap.csv` has no per-plate file, and `run_pipeline.sh` skips 3b when a plate's aggregation or the cell counts failed.
+3b stops if a plate listed in the screen's `barcode_platemap.csv` has no per-plate file, and `run_pipeline.sh` skips 3b when a plate's QC or aggregation, or the cell counts, failed.
 `ALLOW_PARTIAL=1` overrides both, for a deliberate run on some plates (3b then warns).
 `run_pipeline.sh` takes its plate list from `raw_profile_dirs` and aborts if it finds none, so that no step runs on earlier outputs.
 It skips the single-cell steps if 3b did not succeed.

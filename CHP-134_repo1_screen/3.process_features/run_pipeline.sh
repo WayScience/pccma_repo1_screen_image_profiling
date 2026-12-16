@@ -21,7 +21,8 @@
 #
 # CHP-134 was converted in 16 row batches per plate, so step 0b first joins each plate's pieces into one file.
 # Each plate runs in its own python process, so its memory is released before the next plate starts.
-# A step that fails is listed at the end, and the steps that need its output are skipped.
+# A step that fails is listed at the end, and the steps that need its output are skipped (a failed QC, aggregation or cell
+# count skips steps 3b and 4, unless ALLOW_PARTIAL=1).
 # Timing logs go to the output folders (timing_log*.csv).
 #
 # What differs between screens (folders, platemap columns, numerical settings) is in screen_config_CHP134.yaml.
@@ -234,7 +235,8 @@ fi
 #   feature_select: pycytominer's frequency, correlation (0.9), blocklist and missing-value filters.
 # Writes to data/bulk_profiles: the bulk profiles (<screen>_pooled_bulk_corrected_feature_selected.parquet, and _base_
 # without part 4 of correct), and the correction tables the single-cell steps apply (<screen>_correction_*).
-# Skipped if a plate's aggregation or the cell counts failed (unless ALLOW_PARTIAL=1).
+# Skipped if a plate's QC or aggregation, or the cell counts, failed (unless ALLOW_PARTIAL=1): otherwise it could use
+# a partial screen, or cells annotated from an earlier QC run.
 # -----------------------------
 echo "======================================"
 echo "Step 3b: 2.bulk_profiles_CHP134.ipynb STEPS=pool,correct,normalize,feature_select (whole screen)"
@@ -245,7 +247,7 @@ echo "======================================"
 blocking_failures=()
 for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
     case "$failure" in
-        aggregate:*|well_cell_counts:*) blocking_failures+=("$failure") ;;
+        qc:*|aggregate:*|well_cell_counts:*) blocking_failures+=("$failure") ;;
     esac
 done
 

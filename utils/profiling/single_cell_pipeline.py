@@ -24,6 +24,8 @@ import pickle
 import time
 from datetime import datetime, timezone
 
+import pyarrow.parquet as pq
+
 from . import single_cell_utils
 from .bulk_pipeline import ScreenConfig, _log_timing
 
@@ -45,8 +47,12 @@ def _screen_plates(tables: dict) -> list[str]:
 
 
 def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, features: list, operations: list,
-                   suffix: str, process) -> None:
-    """Call ``process(annotated file, output file) -> number of cells`` for every plate (or only $PLATE_ID) without output yet."""
+                   suffix: str, process, is_current=None) -> None:
+    """Call ``process(annotated file, output file) -> number of cells`` for every plate (or only $PLATE_ID) without output yet.
+
+    A plate's existing output is reused unless $OVERWRITE is set. If ``is_current(output file)`` says it was made with other
+    settings, the step stops for that plate instead of reusing it.
+    """
     plates = _screen_plates(tables)
     only = os.environ.get("PLATE_ID", "").replace(" ", "_")
     if only:
@@ -60,6 +66,9 @@ def _run_per_plate(config: ScreenConfig, step: str, variant: str, tables: dict, 
     for plate in plates:
         output_path = config.single_cell_dir / f"{plate}_sc_{variant}_{suffix}"
         if output_path.exists() and not overwrite:
+            if is_current is not None and not is_current(output_path):
+                raise ValueError(f"{output_path} was made with other settings (e.g. another feature selection); "
+                                 f"rerun {step} with OVERWRITE=1")
             print(f"Skipping {plate}: already processed (found {output_path})")
             continue
         start = time.time()
@@ -97,7 +106,13 @@ def feature_select(config: ScreenConfig) -> pathlib.Path:
     missing = [plate for plate, f in files.items() if not f.exists()]
     if missing:
         raise FileNotFoundError(f"no statistics for {len(missing)} of {len(files)} plates: {missing[:5]}; run the correct_normalize_summarize step first")
-    stats = single_cell_utils.combine_statistics([pickle.loads(f.read_bytes()) for f in files.values()])
+    plates = [pickle.loads(f.read_bytes()) for f in files.values()]
+    n_sample = config.single_cell_parameters["cells_sampled_per_plate"]
+    other = [plate for plate, stats in zip(files, plates) if stats.get("n_sample") != n_sample]
+    if other:
+        raise ValueError(f"the statistics of {len(other)} plates were not made with cells_sampled_per_plate = {n_sample}: "
+                         f"{other[:5]}; rerun correct_normalize_summarize with OVERWRITE=1")
+    stats = single_cell_utils.combine_statistics(plates)
     print(f"{stats['n_cells']:,} cells x {len(stats['features'])} features from {len(files)} plates")
     settings = dict(config.single_cell_parameters)
     result = single_cell_utils.select_features(stats, **{k: v for k, v in settings.items() if k != "cells_sampled_per_plate"})
@@ -123,4 +138,10 @@ def write_cells(config: ScreenConfig, operations: list) -> None:
         return single_cell_utils.write_plate(annotated_path, tables, features, operations, output_path,
                                              scratch_dir=os.environ.get("SCRATCH_DIR"))
 
-    _run_per_plate(config, "correct_normalize_write", variant, tables, features, operations, "feature_selected.parquet", process)
+    def is_current(output_path):
+        """Whether an existing file has exactly the selected features."""
+        names = pq.read_schema(output_path).names
+        return [name for name in names if name.startswith(("Cells_", "Cytoplasm_", "Nuclei_"))] == features
+
+    _run_per_plate(config, "correct_normalize_write", variant, tables, features, operations, "feature_selected.parquet", process,
+                   is_current)
