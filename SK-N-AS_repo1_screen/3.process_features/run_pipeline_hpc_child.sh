@@ -47,7 +47,7 @@ if [ $? -ne 0 ]; then
     failed_steps+=("annotate")
 fi
 
-# Step 3: aggregation (per-plate only -- the whole-screen steps that follow,
+# Step 2a: aggregation (per-plate only -- the whole-screen steps that follow,
 # the counts and pool steps of 2.bulk_profiles_SKNAS.ipynb, are not run here; run
 # them once every plate's aggregated profile is in)
 STEPS=aggregate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py

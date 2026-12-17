@@ -15,12 +15,12 @@ The steps below are run in order by `run_pipeline.sh`, which also explains each 
 | 0b | `0b.merge_profiles` | plate | the 16 converted row-batch files of each plate | `merged_profiles/<plate>.parquet` |
 | 1 | `1.single_cell_qc` | plate | raw profile | `qc_results/<plate>_qc_annotations.parquet` |
 | 2 | `2.bulk_profiles_CHP134` `STEPS=annotate` | plate | raw profile, QC flags, platemap | `annotated_profiles/<plate>_annotated.parquet` |
-| 3 | `2.bulk_profiles_CHP134` `STEPS=aggregate` | plate | annotated cells | `bulk_profiles/<plate>_bulk_aggregated.parquet` |
-| 3a | `2.bulk_profiles_CHP134` `STEPS=counts` | screen | annotated cells | `bulk_profiles/<screen>_well_cell_counts.csv` |
-| 3b | `2.bulk_profiles_CHP134` `STEPS=pool,correct,normalize,feature_select` | screen | every plate's aggregated profile, cell counts, platemaps | bulk profiles and correction tables in `bulk_profiles/` |
-| 4a | `3.single_cell_profiles_CHP134` `STEPS=correct_normalize_summarize` | plate | annotated cells, correction tables | `single_cell_profiles/<plate>_sc_corrected_stats.pkl` |
-| 4b | `3.single_cell_profiles_CHP134` `STEPS=feature_select` | screen | every plate's statistics | `bulk_profiles/<screen>_sc_selected_features_corrected.json` |
-| 4c | `3.single_cell_profiles_CHP134` `STEPS=correct_normalize_write` | plate | annotated cells, correction tables, selected features | `single_cell_profiles/<plate>_sc_corrected_feature_selected.parquet` |
+| 2a | `2.bulk_profiles_CHP134` `STEPS=aggregate` | plate | annotated cells | `bulk_profiles/<plate>_bulk_aggregated.parquet` |
+| 2b | `2.bulk_profiles_CHP134` `STEPS=counts` | screen | annotated cells | `bulk_profiles/<screen>_well_cell_counts.csv` |
+| 2c | `2.bulk_profiles_CHP134` `STEPS=pool,correct,normalize,feature_select` | screen | every plate's aggregated profile, cell counts, platemaps | bulk profiles and correction tables in `bulk_profiles/` |
+| 3a | `3.single_cell_profiles_CHP134` `STEPS=correct_normalize_summarize` | plate | annotated cells, correction tables | `single_cell_profiles/<plate>_sc_corrected_stats.pkl` |
+| 3b | `3.single_cell_profiles_CHP134` `STEPS=feature_select` | screen | every plate's statistics | `bulk_profiles/<screen>_sc_selected_features_corrected.json` |
+| 3c | `3.single_cell_profiles_CHP134` `STEPS=correct_normalize_write` | plate | annotated cells, correction tables, selected features | `single_cell_profiles/<plate>_sc_corrected_feature_selected.parquet` |
 
 `<screen>` is `CHP-134_repo1_screen`.
 The two main outputs are the bulk profiles, `bulk_profiles/<screen>_pooled_bulk_corrected_feature_selected.parquet`, and the single-cell profiles, `single_cell_profiles/<plate>_sc_corrected_feature_selected.parquet`.
@@ -45,13 +45,13 @@ Everything is written to `data/` in this folder; nothing is copied to the bandic
 
 Each plate runs in its own Python process, so its memory is released before the next plate starts.
 A step that fails is listed at the end of the run, and the steps that need its output are skipped.
-If QC or aggregation fails for any plate, or the cell counts fail, steps 3b and 4 are skipped, unless `ALLOW_PARTIAL=1`.
+If QC or aggregation fails for any plate, or the cell counts fail, steps 2c and 3 are skipped, unless `ALLOW_PARTIAL=1`.
 
 The per-plate steps reuse a plate's existing output, so rerun with `OVERWRITE=1` after changing what they depend on:
 
-- after the bulk correction tables change (step 3b reran with other data or settings), for every later per-plate step;
-- after changing `cells_sampled_per_plate`, for step 4a (step 4b stops until then);
-- after any change to the selected single-cell features, for step 4c (it stops for a plate whose file has other features).
+- after the bulk correction tables change (step 2c reran with other data or settings), for every later per-plate step;
+- after changing `cells_sampled_per_plate`, for step 3a (step 3b stops until then);
+- after any change to the selected single-cell features, for step 3c (it stops for a plate whose file has other features).
 The notebooks can also be run on their own: `STEPS` picks the steps, and `PLATE_ID` limits a per-plate step to one plate.
 
 ## The steps in detail
@@ -88,17 +88,17 @@ For each plate, this reads the raw profile and the QC flags, and removes every f
 It then adds the platemap's columns to every cell with pycytominer's `annotate`: the compound's batch ID, concentration and solvent.
 The annotated profile is where every later step starts, for both the bulk and the single-cell profiles.
 
-### 3. Aggregate (`STEPS=aggregate`)
+### 2a. Aggregate (`STEPS=aggregate`)
 
 For each plate, the bulk profile of a well is the median of each feature over the well's cells (pycytominer's `aggregate`).
 These profiles are not corrected or normalized yet.
 
-### 3a. Count cells per well (`STEPS=counts`)
+### 2b. Count cells per well (`STEPS=counts`)
 
-Counts the quality-controlled cells in every well, which step 3b needs for the cell-count effect.
+Counts the quality-controlled cells in every well, which step 2c needs for the cell-count effect.
 Only the plate and well columns of the annotated profiles are read, and every plate is recounted each time.
 
-### 3b. Bulk profiles (`STEPS=pool,correct,normalize,feature_select`)
+### 2c. Bulk profiles (`STEPS=pool,correct,normalize,feature_select`)
 
 The whole screen is processed together, in four steps that always recompute their output.
 
@@ -121,9 +121,9 @@ The whole screen is processed together, in four steps that always recompute thei
 This writes two sets of bulk profiles: *corrected* (the main set) and *base* (without the cell-count and position effects removed).
 It also writes the correction tables that the single-cell steps apply: each well's shift and effects (`<screen>_correction_well_*`), each plate's median and scale (`<screen>_correction_plate_scale_*`), and the features kept (`<screen>_correction_features.json`).
 
-### 4. Single-cell profiles (`3.single_cell_profiles_CHP134`)
+### 3. Single-cell profiles (`3.single_cell_profiles_CHP134`)
 
-Every cell gets the same corrections and normalization as its well's bulk profile, from the tables of step 3b.
+Every cell gets the same corrections and normalization as its well's bulk profile, from the tables of step 2c.
 The notebook shows the two operations, which run in this order:
 
 1. `correct_cells` adds the well's shift and subtracts the well's cell-count and position effects.
@@ -135,10 +135,10 @@ Single cells are not rank-transformed.
 Features are selected over all cells of the screen (12.7 million cells in the October 2026 run), which do not fit in memory together.
 So the cells are processed twice:
 
-- **4a. `correct_normalize_summarize`**, per plate, corrects and normalizes every cell and keeps only what feature selection needs: sums and cross-products of the features (for the variance and correlation filters), and a fixed random sample of 10,000 cells (for the frequency filter).
-- **4b. `feature_select`**, for the whole screen, adds up the plates' statistics and runs pycytominer's filters: missing or infinite values, frequency, blocklist, variance and correlation above 0.9.
+- **3a. `correct_normalize_summarize`**, per plate, corrects and normalizes every cell and keeps only what feature selection needs: sums and cross-products of the features (for the variance and correlation filters), and a fixed random sample of 10,000 cells (for the frequency filter).
+- **3b. `feature_select`**, for the whole screen, adds up the plates' statistics and runs pycytominer's filters: missing or infinite values, frequency, blocklist, variance and correlation above 0.9.
   The variance and correlation filters give the same result as on all cells together, except that of two features that are exact copies, either one may be kept.
-- **4c. `correct_normalize_write`**, per plate, corrects and normalizes every cell again and writes the selected features, with every metadata column.
+- **3c. `correct_normalize_write`**, per plate, corrects and normalizes every cell again and writes the selected features, with every metadata column.
 
 ## Configuration
 

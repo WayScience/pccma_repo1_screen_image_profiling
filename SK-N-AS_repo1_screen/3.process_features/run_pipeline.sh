@@ -11,18 +11,18 @@
 # Steps (0.convert_cytotable is run before, on its own, with the convert_cytotable_*.sh scripts):
 #   1   1.single_cell_qc (per plate): flag poor-quality cells with coSMicQC
 #   2   2.bulk_profiles_SKNAS STEPS=annotate (per plate): drop the flagged cells, attach the platemap
-#   3   2.bulk_profiles_SKNAS STEPS=aggregate (per plate): median of each well's cells
-#   3a  2.bulk_profiles_SKNAS STEPS=counts (screen): cells per well
-#   3b  2.bulk_profiles_SKNAS STEPS=pool,correct,normalize,feature_select (screen): bulk profiles and the correction tables
-#   4a  3.single_cell_profiles_SKNAS STEPS=correct_normalize_summarize (per plate): statistics of the corrected, normalized cells
-#   4b  3.single_cell_profiles_SKNAS STEPS=feature_select (screen): select the single-cell features
-#   4c  3.single_cell_profiles_SKNAS STEPS=correct_normalize_write (per plate): write the corrected, normalized cells
+#   2a  2.bulk_profiles_SKNAS STEPS=aggregate (per plate): median of each well's cells
+#   2b  2.bulk_profiles_SKNAS STEPS=counts (screen): cells per well
+#   2c  2.bulk_profiles_SKNAS STEPS=pool,correct,normalize,feature_select (screen): bulk profiles and the correction tables
+#   3a  3.single_cell_profiles_SKNAS STEPS=correct_normalize_summarize (per plate): statistics of the corrected, normalized cells
+#   3b  3.single_cell_profiles_SKNAS STEPS=feature_select (screen): select the single-cell features
+#   3c  3.single_cell_profiles_SKNAS STEPS=correct_normalize_write (per plate): write the corrected, normalized cells
 #
 # SK-N-AS was converted one plate per file, so there is no merge step (CHP-134 has one).
 # Its plates are large (about 2.2M cells, 55 GB each).
 # Each plate runs in its own python process, so its memory is released before the next plate starts.
 # A step that fails is listed at the end, and the steps that need its output are skipped (a failed QC, aggregation or cell
-# count skips steps 3b and 4, unless ALLOW_PARTIAL=1).
+# count skips steps 2c and 3, unless ALLOW_PARTIAL=1).
 # Timing logs go to the output folders (timing_log*.csv).
 #
 # What differs between screens (folders, platemap columns, numerical settings) is in screen_config_SKNAS.yaml.
@@ -154,13 +154,13 @@ for plate_id in "${plate_ids[@]}"; do
 done
 
 # -----------------------------
-# Step 3: aggregate (2.bulk_profiles STEPS=aggregate, one plate per process).
+# Step 2a: aggregate (2.bulk_profiles STEPS=aggregate, one plate per process).
 # The median of every feature over the cells of each well (pycytominer's aggregate), keeping the platemap columns.
 # Writes data/bulk_profiles/<plate>_bulk_aggregated.parquet: one row per well, not yet corrected or normalized.
 # Skips plates that are not annotated.
 # -----------------------------
 echo "======================================"
-echo "Step 3: 2.bulk_profiles_SKNAS.ipynb STEPS=aggregate (one plate at a time)"
+echo "Step 2a: 2.bulk_profiles_SKNAS.ipynb STEPS=aggregate (one plate at a time)"
 echo "======================================"
 
 for plate_id in "${plate_ids[@]}"; do
@@ -184,13 +184,13 @@ for plate_id in "${plate_ids[@]}"; do
 done
 
 # -----------------------------
-# Step 3a: count cells per well (2.bulk_profiles STEPS=counts, whole screen).
+# Step 2b: count cells per well (2.bulk_profiles STEPS=counts, whole screen).
 # Counts the quality-controlled cells in every well from the annotated profiles (only the plate and well columns are read),
-# for the cell-count effect in step 3b. Every plate with an annotated profile is recounted.
+# for the cell-count effect in step 2c. Every plate with an annotated profile is recounted.
 # Writes data/bulk_profiles/<screen>_well_cell_counts.csv.
 # -----------------------------
 echo "======================================"
-echo "Step 3a: 2.bulk_profiles_SKNAS.ipynb STEPS=counts (whole screen)"
+echo "Step 2b: 2.bulk_profiles_SKNAS.ipynb STEPS=counts (whole screen)"
 echo "======================================"
 
 echo ">>> Counting cells per well for the whole screen"
@@ -205,7 +205,7 @@ else
 fi
 
 # -----------------------------
-# Step 3b: bulk profiles (2.bulk_profiles STEPS=pool,correct,normalize,feature_select, whole screen).
+# Step 2c: bulk profiles (2.bulk_profiles STEPS=pool,correct,normalize,feature_select, whole screen).
 # Four steps that pass the data to each other in memory and always recompute:
 #   pool:           stack every plate's wells; drop empty wells and features missing or infinite in any well.
 #                   Stops if a plate in the barcode-to-platemap file has no aggregated profile (unless ALLOW_PARTIAL=1).
@@ -224,11 +224,11 @@ fi
 # a partial screen, or cells annotated from an earlier QC run.
 # -----------------------------
 echo "======================================"
-echo "Step 3b: 2.bulk_profiles_SKNAS.ipynb STEPS=pool,correct,normalize,feature_select (whole screen)"
+echo "Step 2c: 2.bulk_profiles_SKNAS.ipynb STEPS=pool,correct,normalize,feature_select (whole screen)"
 echo "======================================"
 
-# A failed aggregation or cell count would make 3b process a partial screen (or stale counts) without saying so, and
-# overwrite the earlier whole-screen files with it. Skip 3b unless ALLOW_PARTIAL is set (a deliberate partial run).
+# A failed aggregation or cell count would make 2c process a partial screen (or stale counts) without saying so, and
+# overwrite the earlier whole-screen files with it. Skip 2c unless ALLOW_PARTIAL is set (a deliberate partial run).
 blocking_failures=()
 for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
     case "$failure" in
@@ -254,21 +254,21 @@ else
 fi
 
 # -----------------------------
-# Step 4: single-cell profiles (3.single_cell_profiles, after step 3b).
-# Every cell gets the same corrections and normalization as its well's bulk profile, from the tables of step 3b:
+# Step 3: single-cell profiles (3.single_cell_profiles, after step 2c).
+# Every cell gets the same corrections and normalization as its well's bulk profile, from the tables of step 2c:
 #   correct_cells:   add the well's shift (parts 1-2 of correct) and subtract its cell-count and position effects (part 4);
 #   normalize_cells: subtract the plate's DMSO median and divide by its scale.
 # So the median of a well's cells equals its bulk profile before the rank transform. Cells get no rank transform.
 # Features are selected over all cells of the screen, which do not fit in memory, so the cells are processed twice:
-#   4a correct_normalize_summarize (per plate): correct and normalize every cell; keep statistics of them (sums and
+#   3a correct_normalize_summarize (per plate): correct and normalize every cell; keep statistics of them (sums and
 #      cross-products, for the variance and correlation filters) and a fixed random sample of 10,000 cells (for the
 #      frequency filter). Writes data/single_cell_profiles/<plate>_sc_corrected_stats.pkl.
-#   4b feature_select (screen): add up the plates' statistics and run pycytominer's missing-value, frequency, blocklist,
+#   3b feature_select (screen): add up the plates' statistics and run pycytominer's missing-value, frequency, blocklist,
 #      variance and correlation (0.9) filters. Writes data/bulk_profiles/<screen>_sc_selected_features_corrected.json.
-#   4c correct_normalize_write (per plate): correct and normalize every cell again and write the selected features.
+#   3c correct_normalize_write (per plate): correct and normalize every cell again and write the selected features.
 #      Writes data/single_cell_profiles/<plate>_sc_corrected_feature_selected.parquet.
-# Skipped if step 3b failed (the tables would be from an earlier run); 4b is skipped if any plate has no statistics, and 4c
-# if 4b failed.
+# Skipped if step 2c failed (the tables would be from an earlier run); 3b is skipped if any plate has no statistics, and 3c
+# if 3b failed.
 # -----------------------------
 single_cell_per_plate() {   # run one per-plate step for every plate; returns 1 if any failed
     local step="$1" plate_id any_failed=0
@@ -293,7 +293,7 @@ for failure in ${failed_plates[@]+"${failed_plates[@]}"}; do
 done
 
 echo "======================================"
-echo "Step 4: 3.single_cell_profiles_SKNAS.ipynb (correct_normalize_summarize per plate, feature_select, correct_normalize_write per plate)"
+echo "Step 3: 3.single_cell_profiles_SKNAS.ipynb (correct_normalize_summarize per plate, feature_select, correct_normalize_write per plate)"
 echo "======================================"
 if [ -z "$run_single_cell" ]; then
     echo "Skipping the single-cell steps: pooled bulk processing did not succeed."
