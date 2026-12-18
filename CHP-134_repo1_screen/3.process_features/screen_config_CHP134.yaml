@@ -22,6 +22,7 @@ nuclei_location_columns: [Metadata_Nuclei_Location_Center_X, Metadata_Nuclei_Loc
 qc_dir: data/qc_results
 annotated_dir: data/annotated_profiles
 bulk_dir: data/bulk_profiles     # per-plate aggregates and every whole-screen output
+single_cell_dir: data/single_cell_profiles     # every single-cell output
 annotated_glob: "*_annotated.parquet"
 per_plate_glob: "*_bulk_aggregated.parquet"
 
@@ -35,4 +36,12 @@ parameters:
   # feature_select (pycytominer)
   freq_cut: 0.05                     # frequency filter: second most common value / most common value
   unique_cut: 0.01                   # frequency filter: unique values / number of wells
+  correlation_threshold: 0.9         # drop one of two features correlated above this
+
+# ---- single-cell feature selection (pycytominer): frequency filter on a sample of cells, the others over every cell; independent of the bulk cut-offs above ----
+single_cell_parameters:
+  cells_sampled_per_plate: 10000     # random cells per plate for the frequency filter (it needs values, not statistics)
+  freq_cut: 0.05                     # frequency filter: second most common value / most common value
+  unique_cut: 0.01                   # frequency filter: unique values / number of cells
+  min_variance: 0.000001             # drop a feature with a variance at or below this
   correlation_threshold: 0.9         # drop one of two features correlated above this

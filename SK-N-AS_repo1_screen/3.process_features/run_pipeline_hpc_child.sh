@@ -47,7 +47,7 @@ if [ $? -ne 0 ]; then
     failed_steps+=("annotate")
 fi
 
-# Step 3: aggregation (per-plate only -- the whole-screen steps that follow,
+# Step 2a: aggregation (per-plate only -- the whole-screen steps that follow,
 # the counts and pool steps of 2.bulk_profiles_SKNAS.ipynb, are not run here; run
 # them once every plate's aggregated profile is in)
 STEPS=aggregate PLATE_ID="$plate_id" OVERWRITE="$overwrite" python nbconverted/2.bulk_profiles_SKNAS.py
@@ -58,8 +58,8 @@ fi
 
 # Steps after this need the whole-screen tables from the counts and pool steps (STEPS=counts, then STEPS=pool,correct,normalize,feature_select), so they are
 # not run here. Once every plate's aggregate is in, run those two once, then submit
-# run_single_cell_hpc_child.sh per plate with STAGE=stats, run 5b.single_cell_feature_select once, and submit it
-# again per plate with STAGE=apply.
+# run_single_cell_hpc_child.sh per plate with STEPS=correct_normalize_summarize, run 3.single_cell_profiles_SKNAS once with
+# STEPS=feature_select, and submit it again per plate with STEPS=correct_normalize_write.
 
 conda deactivate
 

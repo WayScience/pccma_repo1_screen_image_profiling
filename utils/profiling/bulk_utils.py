@@ -37,6 +37,11 @@ NEGATIVE_CONTROL_QUERY = f"{BATCH_ID_COLUMN}.isna() and {SOLVENT_COLUMN}.notna()
 MIN_WELLS = 2
 
 
+def plate_key(plates: pd.Series) -> pd.Series:
+    """Plate names with spaces replaced by underscores, as in the pooled table, so both spellings are the same plate."""
+    return plates.astype(str).str.replace(" ", "_")
+
+
 def pool_plate_profiles(
     paths: Iterable[pathlib.Path],
     plate_column: str = PLATE_COLUMN,

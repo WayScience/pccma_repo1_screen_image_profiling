@@ -1,0 +1,338 @@
+"""Correct and normalize single cells, and select features over every cell of a screen.
+
+For a cell in well w of plate p, with value x in the annotated (quality-controlled) profile:
+
+    corrected  = x + shift[p, w] - effects[p, w]          `correct_cells`
+    normalized = (corrected - median[p]) / scale[p]       `normalize_cells`
+
+The bulk steps computed these constants (see `load_tables`), and the bulk profiles use the same ones.
+
+A screen has too many cells to load at once, so feature selection works in three parts: `summarize_cells` reduces each
+plate to a few statistics and a random sample of its cells, `combine_statistics` adds the plates up, and `select_features`
+runs pycytominer's filters.
+"""
+import json
+import pathlib
+import tempfile
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+from pycytominer import feature_select
+from pycytominer.operations.transform import RobustMAD
+
+from .bulk_utils import PLATE_COLUMN, WELL_COLUMN, plate_key
+
+FEATURES_PER_READ = 50       # features read and processed at a time
+CELLS_PER_WRITE = 100_000    # cells written at a time (one parquet row group)
+
+
+# ---- correct and normalize ----
+
+def load_tables(tables_dir: pathlib.Path, screen_name: str, variant: str = "corrected") -> dict:
+    """Read the correction and normalization constants that the bulk steps saved.
+
+    Parameters
+    ----------
+    tables_dir : pathlib.Path
+        The folder with the ``<screen_name>_correction_*`` files (`bulk_dir` in the configuration).
+    screen_name : str
+        The start of those files' names.
+    variant : str
+        "corrected" for the main set, "base" to leave the cell-count and position effects in.
+
+    Returns
+    -------
+    dict
+        ``features``: the features that vary in the controls of every plate.
+        ``offsets``: the amount to add to a cell's value, one row per (plate, well), one column per feature.
+        ``scale``: each plate's DMSO median and scale (1.4826 x MAD), one row per (plate, "median" or "scale").
+    """
+    start = f"{tables_dir}/{screen_name}_correction"
+    well = [PLATE_COLUMN, WELL_COLUMN]
+    offsets = pd.read_parquet(f"{start}_well_shift.parquet").set_index(well)
+    if variant == "corrected":
+        offsets = offsets - pd.read_parquet(f"{start}_well_effects.parquet").set_index(well)
+    scale = pd.read_parquet(f"{start}_plate_scale_{variant}.parquet").set_index([PLATE_COLUMN, "statistic"])
+    features = json.loads(pathlib.Path(f"{start}_features.json").read_text())["variant_features"]
+    return {"features": features, "offsets": offsets, "scale": scale}
+
+
+def correct_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
+    """Add the shift of each cell's well and subtract the well's cell-count and position effects.
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Cells x features.
+    constants : dict
+        ``offsets``: the amount to add (shift - effects), an array of the same shape as ``values``.
+
+    Returns
+    -------
+    pd.DataFrame
+        The corrected values.
+    """
+    return values + constants["offsets"]
+
+
+def normalize_cells(values: pd.DataFrame, constants: dict) -> pd.DataFrame:
+    """Subtract the plate's DMSO median and divide by the plate's DMSO scale, with pycytominer's ``RobustMAD``.
+
+    ``pycytominer.normalize`` would compute the median and scale from the cells it is given. Here they are the ones of the
+    plate's DMSO wells in the bulk profiles, so they are handed to the transform that ``normalize`` uses.
+
+    Parameters
+    ----------
+    values : pd.DataFrame
+        Cells x features, all from one plate.
+    constants : dict
+        ``median`` and ``scale``: one value per feature.
+
+    Returns
+    -------
+    pd.DataFrame
+        The normalized values.
+    """
+    transform = RobustMAD()
+    transform.median, transform.mad = constants["median"], constants["scale"]
+    return transform.transform(values)
+
+
+def process_plate(annotated_path, tables: dict, features: list, operations: list, matrix_path) -> tuple[np.ndarray, np.ndarray]:
+    """Run the operations on every cell of one plate, a few features at a time.
+
+    The largest plate is about 20 GB, so the result is an array stored in a file (a numpy memory map), not in memory.
+
+    Parameters
+    ----------
+    annotated_path : pathlib.Path
+        The plate's annotated single-cell profile.
+    tables : dict
+        From `load_tables`.
+    features : list of str
+        The features to process.
+    operations : list of functions
+        `correct_cells` and `normalize_cells`, in the order to run them.
+    matrix_path : pathlib.Path
+        Where to store the array.
+
+    Returns
+    -------
+    matrix : np.ndarray
+        Cells x features, float32.
+    kept : np.ndarray
+        The row numbers of those cells in the annotated profile. Cells in wells without constants (the empty wells that
+        the bulk profiles dropped) are left out.
+    """
+    annotated = pq.ParquetFile(annotated_path)
+    cells = annotated.read(columns=[PLATE_COLUMN, WELL_COLUMN]).to_pandas()
+    cells[PLATE_COLUMN] = plate_key(cells[PLATE_COLUMN])
+    plate = cells[PLATE_COLUMN].iloc[0]
+
+    offsets_row = tables["offsets"].index.get_indexer(pd.MultiIndex.from_frame(cells[[PLATE_COLUMN, WELL_COLUMN]]))   # -1: not there
+    kept = np.flatnonzero(offsets_row >= 0)
+    offsets = tables["offsets"][features].to_numpy(dtype=np.float32)
+    median = tables["scale"].loc[(plate, "median"), features]
+    scale = tables["scale"].loc[(plate, "scale"), features]
+
+    matrix = np.memmap(matrix_path, dtype=np.float32, mode="w+", shape=(len(kept), len(features)), order="F")
+    for start in range(0, len(features), FEATURES_PER_READ):
+        some = slice(start, start + FEATURES_PER_READ)
+        names = features[some]
+        values = annotated.read(columns=names).select(names).to_pandas().iloc[kept].astype(np.float64)
+        constants = {"offsets": offsets[offsets_row[kept], some], "median": median[names], "scale": scale[names]}
+        for operation in operations:
+            values = operation(values, constants)
+        matrix[:, some] = values
+    return matrix, kept
+
+
+def write_plate(annotated_path, tables: dict, features: list, operations: list, output_path: pathlib.Path, scratch_dir=None) -> int:
+    """Run the operations on every cell of one plate and write the cells, with their metadata, to a parquet file.
+
+    Parameters
+    ----------
+    annotated_path, tables, features, operations
+        See `process_plate`.
+    output_path : pathlib.Path
+        The parquet file to write. It gets this name only when it is complete, so an interrupted run leaves no partial
+        file that looks finished.
+    scratch_dir : path, optional
+        Where the temporary array goes (default: the system's temporary folder).
+
+    Returns
+    -------
+    int
+        The number of cells written.
+    """
+    schema = pq.read_schema(annotated_path)
+    metadata_columns = [name for name in schema.names if not name.startswith(("Cells_", "Cytoplasm_", "Nuclei_"))]
+    text_columns = [name for name in metadata_columns if pa.types.is_string(schema.field(name).type)]
+    partial_path = output_path.with_name(output_path.name + ".partial")
+
+    with tempfile.TemporaryDirectory(dir=scratch_dir) as folder:
+        matrix, kept = process_plate(annotated_path, tables, features, operations, pathlib.Path(folder) / "matrix")
+        # repeated text (plate, well, compound) is kept as categories, which takes far less memory
+        metadata = pq.read_table(annotated_path, columns=metadata_columns, read_dictionary=text_columns).take(kept)
+        output_schema = pa.schema([*metadata.schema, *(pa.field(name, pa.float32()) for name in features)])
+        with pq.ParquetWriter(partial_path, output_schema) as writer:
+            for start in range(0, len(kept), CELLS_PER_WRITE):
+                some = slice(start, start + CELLS_PER_WRITE)
+                columns = [*metadata.slice(start, CELLS_PER_WRITE).columns, *(pa.array(column) for column in matrix[some].T)]
+                writer.write_table(pa.table(columns, schema=output_schema))
+        del matrix
+    partial_path.replace(output_path)
+    return len(kept)
+
+
+# ---- feature selection over every cell ----
+
+def summarize_plate(annotated_path, tables: dict, features: list, operations: list, n_sample: int, scratch_dir=None) -> dict:
+    """Run the operations on every cell of one plate and return statistics of the cells (see `summarize_cells`).
+
+    Parameters
+    ----------
+    annotated_path, tables, features, operations
+        See `process_plate`.
+    n_sample : int
+        See `summarize_cells`.
+    scratch_dir : path, optional
+        Where the temporary array goes (default: the system's temporary folder).
+
+    Returns
+    -------
+    dict
+        The plate's statistics.
+    """
+    with tempfile.TemporaryDirectory(dir=scratch_dir) as folder:
+        matrix, _ = process_plate(annotated_path, tables, features, operations, pathlib.Path(folder) / "matrix")
+        statistics = summarize_cells(matrix, features, n_sample)
+        del matrix
+    return statistics
+
+
+def summarize_cells(matrix: np.ndarray, features: list, n_sample: int, cells_per_read: int = 50_000) -> dict:
+    """The statistics of a plate's cells that feature selection needs. Those of several plates can be added up.
+
+    Parameters
+    ----------
+    matrix : np.ndarray
+        Cells x features.
+    features : list of str
+        The names of the columns.
+    n_sample : int
+        How many cells to keep, chosen at random (the same choice every run), for pycytominer's frequency filter. That filter
+        needs the cells' values, not statistics of them.
+    cells_per_read : int
+        How many cells to load at a time.
+
+    Returns
+    -------
+    dict
+        ``features``, ``n_cells``, and per feature ``n_missing`` (missing or infinite values) and ``sum``.
+        ``products``: features x features, the sum over cells of one feature times the other. With the sums and the number
+        of cells, it gives every variance and correlation.
+        ``sample``: ``n_sample`` cells x features (all cells if the plate has fewer). ``n_sample``: the setting it was taken with.
+    """
+    n_features = len(features)
+    n_missing, total, products = np.zeros(n_features, dtype=int), np.zeros(n_features), np.zeros((n_features, n_features))
+    for start in range(0, len(matrix), cells_per_read):
+        cells = np.asarray(matrix[start:start + cells_per_read])
+        n_missing += (~np.isfinite(cells)).sum(axis=0)   # infinity counts as missing too
+        # float64 before multiplying: in float32, a feature with a small variance relative to its mean loses that variance
+        # A feature with a missing or infinite value is dropped later anyway; zero keeps it from overflowing the others
+        cells = np.nan_to_num(cells.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        total += cells.sum(axis=0, dtype=np.float64)
+        products += cells.T @ cells
+    sample = np.random.default_rng(0).choice(len(matrix), size=min(n_sample, len(matrix)), replace=False)
+    return {"features": list(features), "n_cells": len(matrix), "n_missing": n_missing, "sum": total, "products": products,
+            "sample": np.asarray(matrix[np.sort(sample)]), "n_sample": n_sample}
+
+
+def combine_statistics(plates: list) -> dict:
+    """Add up the statistics of all plates, and pool their samples of cells.
+
+    Parameters
+    ----------
+    plates : list of dict
+        From `summarize_cells`, one per plate, for the same features.
+
+    Returns
+    -------
+    dict
+        The same statistics, for all cells.
+    """
+    features = plates[0]["features"]
+    if any(plate["features"] != features for plate in plates):
+        raise ValueError("the plates' statistics are for different features; rerun correct_normalize_summarize with OVERWRITE=1")
+    combined = {key: sum(plate[key] for plate in plates) for key in ("n_cells", "n_missing", "sum", "products")}
+    sample = pd.DataFrame(np.vstack([plate["sample"] for plate in plates]), columns=features)
+    return {"features": features, **combined, "sample": sample}
+
+
+def table_with_same_correlations(statistics: dict) -> pd.DataFrame:
+    """A small table whose features have the same variances and correlations as they have over all cells.
+
+    pycytominer's variance and correlation filters take a table of profiles, but depend only on the variances and
+    correlations. So they give the same answer on this table as on a table of all cells, which would be too large.
+
+    Parameters
+    ----------
+    statistics : dict
+        From `combine_statistics`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Two rows per feature, one column per feature.
+    """
+    n_features = len(statistics["features"])
+    mean = statistics["sum"] / statistics["n_cells"]
+    covariance = statistics["products"] / statistics["n_cells"] - np.outer(mean, mean)
+    sd = np.sqrt(np.diag(covariance).clip(min=0))
+    divisor = np.where(sd > 0, sd, 1)   # a constant feature stays constant
+    correlation = covariance / np.outer(divisor, divisor)
+    np.fill_diagonal(correlation, 1)
+
+    # half.T @ half = n_features * correlation; adding the same rows with the opposite sign makes every mean 0
+    eigenvalues, eigenvectors = np.linalg.eigh(correlation)
+    half = np.sqrt(n_features * eigenvalues.clip(min=0))[:, None] * eigenvectors.T
+    return pd.DataFrame(np.vstack([half, -half]) * sd, columns=statistics["features"])
+
+
+def select_features(statistics: dict, freq_cut: float, unique_cut: float, min_variance: float, correlation_threshold: float) -> dict:
+    """Select features with ``pycytominer.feature_select``.
+
+    The frequency filter runs on the sample of cells from every plate. The variance and correlation filters run on a table
+    with the variances and correlations of all cells (`table_with_same_correlations`), so they give the same result as on
+    all cells, except that of two features that are exact copies of each other, either one may be kept.
+
+    Parameters
+    ----------
+    statistics : dict
+        From `combine_statistics`.
+    freq_cut, unique_cut, min_variance, correlation_threshold : float
+        pycytominer's cut-offs (`single_cell_parameters` in the configuration).
+
+    Returns
+    -------
+    dict
+        ``selected``: the features to keep. ``dropped``: how many features each filter dropped, in the order they ran.
+    """
+    missing = [feature for feature, n in zip(statistics["features"], statistics["n_missing"]) if n > 0]
+    dropped = {"drop_na_columns": len(missing)}
+
+    sample = statistics["sample"].drop(columns=missing)
+    frequent = set(sample) - set(feature_select(sample, features=list(sample), operation="frequency_threshold",
+                                                freq_cut=freq_cut, unique_cut=unique_cut))
+    dropped["frequency_threshold"] = len(frequent)
+
+    table = table_with_same_correlations(statistics).drop(columns=missing + sorted(frequent))
+    for operation in ("blocklist", "variance_threshold", "correlation_threshold"):
+        n_before = table.shape[1]
+        table = feature_select(table, features=list(table), operation=operation,
+                               min_variance=min_variance, corr_threshold=correlation_threshold)
+        dropped[operation] = n_before - table.shape[1]
+    return {"selected": list(table), "dropped": dropped}

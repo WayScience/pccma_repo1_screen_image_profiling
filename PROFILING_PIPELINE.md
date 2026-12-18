@@ -2,22 +2,23 @@
 
 Starts from single cells that passed cell-level QC (coSMicQC).
 No plate filtering.
-Written from the code in `utils/profiling/bulk_pipeline.py`, `utils/profiling/bulk_utils.py`, `utils/profiling/single_cell_utils.py` and the notebooks `2.bulk_profiles_<cell line>`, `4b` and `5b`; each has a `nbconverted/*.py` twin that `run_pipeline.sh` calls (made by `jupyter nbconvert`).
-The bulk steps (numbered 2, 3, 3a and 3b below) are the steps `annotate`, `aggregate`, `counts`, and `pool`, `correct`, `normalize`, `feature_select` of the one notebook `2.bulk_profiles_<cell line>`, which is the same for every screen except for the cell line (its title and the configuration file it loads): the code is in `bulk_pipeline.py` and what differs between screens is in each screen's `screen_config_<cell line>.yaml` (next section).
+Written from the code in `utils/profiling/bulk_pipeline.py`, `utils/profiling/bulk_utils.py`, `utils/profiling/single_cell_pipeline.py`, `utils/profiling/single_cell_utils.py` and the notebooks `2.bulk_profiles_<cell line>` and `3.single_cell_profiles_<cell line>`; each has a `nbconverted/*.py` twin that `run_pipeline.sh` calls (made by `jupyter nbconvert`).
+The bulk steps (numbered 2, 2a, 2b and 2c below) are the steps `annotate`, `aggregate`, `counts`, and `pool`, `correct`, `normalize`, `feature_select` of the one notebook `2.bulk_profiles_<cell line>`, which is the same for every screen except for the cell line (its title and the configuration file it loads): the code is in `bulk_pipeline.py` and what differs between screens is in each screen's `screen_config_<cell line>.yaml` (next section).
 
 ## Configuration: `screen_config_<cell line>.yaml`
 
 One file per screen, in its `3.process_features` folder, holds what differs between screens; `bulk_pipeline.load_config` reads it and rejects missing or unknown keys.
-It has four groups of keys:
+It has five groups of keys:
 
 | Group | Keys |
 |---|---|
 | the screen | `cell_line`, `screen_name` (prefixes every saved table) |
 | inputs | `raw_profile_dirs` (candidate folders; the first that exists is used), `raw_profile_suffix`, `platemap_dir`, `barcode_platemap_file`, `platemap_columns`, `platemap_rename`, `annotate_join_on`, `nuclei_location_columns` |
-| where things are written | `qc_dir`, `annotated_dir`, `bulk_dir`, `annotated_glob`, `per_plate_glob` (all local folders under `data/`) |
+| where things are written | `qc_dir`, `annotated_dir`, `bulk_dir`, `single_cell_dir`, `annotated_glob`, `per_plate_glob` (all local folders under `data/`) |
 | numerical settings | `parameters`: `min_abs_coef_var`, `cell_count_quantiles`, `n_backfit_iterations`, `n_bootstrap`, `freq_cut`, `unique_cut`, `correlation_threshold` |
+| single-cell numerical settings | `single_cell_parameters`: `freq_cut`, `unique_cut`, `min_variance`, `correlation_threshold` |
 
-A new screen needs a new `screen_config_<cell line>.yaml` and a copy of the notebook for its cell line, not new code.
+A new screen needs a new `screen_config_<cell line>.yaml` and a copy of the two notebooks for its cell line, not new code.
 (In file names the cell line has no dash: `CHP134`, `SKNAS`.)
 
 **The plate layout is not configured; it is read from the platemaps** (`bulk_utils.design_from_platemaps`).
@@ -26,11 +27,10 @@ The interior columns are the columns that have compound wells, the control colum
 The step stops if the platemaps disagree about the control columns, if a control column also holds compounds, or if the compound columns are not consecutive (the column-wise corrections below need controls kept apart from compounds).
 For both screens this gives 16 rows, control columns 2 and 24, interior columns 3-22, outer columns 1, 2, 23, 24.
 
-**The numerical settings are configurable per screen**, under `parameters` in the same file.
+**The numerical settings are configurable per screen**, under `parameters` (bulk) and `single_cell_parameters` in the same file.
 Every key must be given.
-Both screens currently use the same values, which are the ones listed in the 3b tables below.
+Both screens currently use the same values, which are the ones listed in the tables below.
 They have not been tuned for either screen.
-The single-cell steps do not read them yet.
 A group of wells too small to define a distribution (fewer than `MIN_WELLS` = 2) is an error, not a silent skip.
 
 ## Facts about the plates (after empty wells are dropped)
@@ -43,8 +43,8 @@ Layouts come from `0.download_data/metadata/barcode_platemap.csv`.
 ## Environment
 
 uv, Python 3.12, `pyproject.toml` / `uv.lock` (pycytominer 1.7.1, pandas 2.3.3, numpy 2.3.5, scipy 1.18.1, scikit-learn 1.7.2, pyarrow 22).
-Create it with `uv sync`; `run_pipeline.sh` and `utils/run_full_profiling.sh` use `.venv`.
-Checks against pycytominer: `uv run pytest` (the tests are in `tests/`).
+Create it with `uv sync`; `run_pipeline.sh` uses `.venv`.
+Run the tests with `uv run pytest` (they are in `tests/`).
 
 ## Where things are written: locally, under `data/`
 
@@ -54,8 +54,11 @@ Everything the pipeline writes goes to the screen's `3.process_features/data/` f
 |---|---|
 | `annotated_profiles/` | `<plate>_annotated.parquet` |
 | `bulk_profiles/` | `<plate>_bulk_aggregated.parquet` per plate; and for the screen `<screen>_well_cell_counts.csv`; `<screen>_pooled_bulk_corrected_feature_selected.parquet` (main); `<screen>_pooled_bulk_base_feature_selected.parquet`; `<screen>_correction_well_shift.parquet`, `_correction_well_effects.parquet`, `_correction_plate_scale_corrected.parquet`, `_correction_plate_scale_base.parquet`, `_correction_features.json`, `_correction_layout_amplitudes.csv` |
+| `single_cell_profiles/` | `<plate>_sc_corrected_feature_selected.parquet` (main); `<plate>_sc_corrected_stats.pkl`; timing logs. The selected features are in `bulk_profiles/<screen>_sc_selected_features_corrected.json` |
 
 The per-plate steps skip plates that already have output (`OVERWRITE=1` redoes them); the counts step recounts every plate that has an annotated profile; the pooled steps always recompute and overwrite their output.
+After the bulk correction tables change, rerun the single-cell steps with `OVERWRITE=1`, since they skip finished plates.
+The single-cell steps stop rather than reuse output made with other settings: feature selection stops if a plate's statistics used another `cells_sampled_per_plate`, and writing the cells stops for a plate whose file has other features than the current selection.
 
 ### Syncing to the mount (only when asked)
 
@@ -71,33 +74,31 @@ rsync -av data/bulk_profiles/ ~/mnt/bandicoot/PCCMA_data/SK-N-AS_repo1_profiles/
 
 Check that `~/mnt/bandicoot` is mounted first (`df ~/mnt/bandicoot` should show the network share; otherwise it is an ordinary local folder and the copy would land on the laptop).
 
-## Run order (`utils/run_full_profiling.sh`)
+## Run order (`run_pipeline.sh` in each screen's `3.process_features`)
 
 Conversion with CytoTable comes before this.
 `0.convert_cytotable` is run on its own, with the `convert_cytotable_*.sh` scripts in each screen's `3.process_features` folder, and `run_pipeline.sh` does not call it.
 For CHP-134, `0b.merge_profiles` then joins the converted pieces into one file per plate.
 
-The single-cell steps (4b and 5b) are described here, but their code comes in a follow-up pull request; `run_pipeline.sh` skips them until then.
-`4b` is one notebook that runs in two stages.
-Features are selected over every cell of the screen, so each plate is first corrected and normalized only to collect summary statistics (`stats`), and then again to write the selected features (`apply`).
+The single-cell notebook processes the cells twice.
+Features are selected over every cell of the screen, so each plate is first corrected and normalized only to collect statistics (`correct_normalize_summarize`), and then again to write the selected features (`correct_normalize_write`).
 This avoids storing every cell with every feature.
 
 | Order | Step | Per | Reads | Writes |
 |---|---|---|---|---|
 | 1 | `1.single_cell_qc` | plate | cells | QC flags |
 | 2 | `2.bulk_profiles_<cell line>` `STEPS=annotate` | plate | profiles, QC flags, platemap | `<plate>_annotated.parquet` (poor-quality cells dropped) |
-| 3 | `2.bulk_profiles_<cell line>` `STEPS=aggregate` | plate | annotated cells | `<plate>_bulk_aggregated.parquet` |
-| 3a | `2.bulk_profiles_<cell line>` `STEPS=counts` | screen | annotated cells (plate, well columns) | counts csv |
-| 3b | `2.bulk_profiles_<cell line>` `STEPS=pool,correct,normalize,feature_select` | screen | per-plate aggregates, counts, platemap files | bulk profiles (corrected, base), correction tables |
-| 4b-stats | `4b.single_cell_correct` `STAGE=stats` | plate | annotated cells (all variant features), tables | statistics pickle (no cells) |
-| 5b | `5b.single_cell_feature_select` | screen | all plates' statistics | selected-features JSON |
-| 4b-apply | `4b.single_cell_correct` `STAGE=apply` | plate | annotated cells (selected features), tables, list | corrected single cells |
+| 2a | `2.bulk_profiles_<cell line>` `STEPS=aggregate` | plate | annotated cells | `<plate>_bulk_aggregated.parquet` |
+| 2b | `2.bulk_profiles_<cell line>` `STEPS=counts` | screen | annotated cells (plate, well columns) | counts csv |
+| 2c | `2.bulk_profiles_<cell line>` `STEPS=pool,correct,normalize,feature_select` | screen | per-plate aggregates, counts, platemap files | bulk profiles (corrected, base), correction tables |
+| 3a | `3.single_cell_profiles_<cell line>` `STEPS=correct_normalize_summarize` | plate | annotated cells (all variant features), correction tables | statistics of the cells (no cells) |
+| 3b | `3.single_cell_profiles_<cell line>` `STEPS=feature_select` | screen | all plates' statistics | selected-features JSON |
+| 3c | `3.single_cell_profiles_<cell line>` `STEPS=correct_normalize_write` | plate | annotated cells (selected features), correction tables, selected features | corrected single cells |
 
-The per-plate single-cell steps run two plates at a time (`WORKERS`).
 Single cells are never rank-transformed and never sphered.
 pycytominer is used for plate scaling (`RobustMAD`), the inverse normal transform and every feature-selection filter; the corrections and the control-based variant filter have no pycytominer equivalent and are in `utils/profiling/bulk_utils.py`.
 
-## 3b: bulk profiles and tables
+## 2c: bulk profiles and tables
 
 The notebook runs this as four steps that hand the data to each other in memory: `pool` (steps 1-2), `correct` (steps 3-8; writes the shift, effect and amplitude tables), `normalize` (steps 9-10; writes the plate scales) and `feature_select` (step 11; writes the bulk profiles and feature lists).
 
@@ -117,10 +118,10 @@ The notebook runs this as four steps that hand the data to each other in memory:
 
 The base set skips steps 7-8.
 
-3b stops if a plate listed in the screen's `barcode_platemap.csv` has no per-plate file, and `run_pipeline.sh` skips 3b when a plate's aggregation or the cell counts failed.
-`ALLOW_PARTIAL=1` overrides both, for a deliberate run on some plates (3b then warns).
+2c stops if a plate listed in the screen's `barcode_platemap.csv` has no per-plate file, and `run_pipeline.sh` skips 2c when a plate's QC or aggregation, or the cell counts, failed.
+`ALLOW_PARTIAL=1` overrides both, for a deliberate run on some plates (2c then warns).
 `run_pipeline.sh` takes its plate list from `raw_profile_dirs` and aborts if it finds none, so that no step runs on earlier outputs.
-It skips the single-cell steps if 3b did not succeed, or if the 4b and 5b notebooks are not in the checkout.
+It skips the single-cell steps if 2c did not succeed.
 
 ### Step 7: the cell-count and position effects
 
@@ -143,25 +144,29 @@ Odd and even rows of DMSO column 2 differ consistently across plates, and column
 There is no correction aimed at it.
 The cell-count and row effects remove part of it: the typical odd-even difference falls from 1.01 to 0.23 in SK-N-AS, but only from 0.43 to 0.36 in CHP-134 (base against corrected bulk profiles, in standard deviations of the transformed features).
 
-## 4b and 5b: single cells
+## 3: single cells
 
-Per cell in well w of plate p: `x' = x + shift[p, w] - effects[p, w]`; `z = RobustMAD.transform(x')` with the plate's stored median and scale (pycytominer's definition: `(x' - median) / (scale + 1e-18)`, scale = 1.4826 x MAD, the same constants as the bulk profiles).
+Two operations run on every cell, in this order, for a cell in well w of plate p:
+
+1. `correct_cells`: `x' = x + shift[p, w] - effects[p, w]`.
+2. `normalize_cells`: `z = RobustMAD.transform(x')` with the plate's stored median and scale (pycytominer's definition: `(x' - median) / (scale + 1e-18)`, scale = 1.4826 x MAD, the same constants as the bulk profiles).
 The median of a well's cells therefore equals its bulk profile before the inverse normal transform.
 
 Feature selection uses every cell without pooling them:
 
 | Stage | What happens | Output |
 |---|---|---|
-| `stats` (per plate) | Correct and normalize all cells for every variant feature (blocks of 200 features; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate exact statistics: cell count, per-feature sum and NaN count, the cross-product matrix, value counts of discrete-looking features | one `.pkl` per plate |
-| `5b` (screen) | Add the plates' statistics (exact), then run in order: `drop_na_columns` (any NaN), default `blocklist`, `frequency_threshold` (freq_cut 0.05, unique_cut 0.01), `variance_threshold` (1e-6), `correlation_threshold` (0.9) using pycytominer's own functions; the correlation filter runs on a small stand-in data frame with exactly the screen's correlation matrix | selected-features JSON |
-| `apply` (per plate) | Read only the selected features, apply the same arithmetic, write float32 (metadata columns kept) | one parquet per plate |
+| `correct_normalize_summarize` (per plate) | Correct and normalize all cells for every variant feature (a block of features at a time; the plate's matrix is held in a temporary memory map in `SCRATCH_DIR`), then accumulate statistics: cell count, per-feature sum and NaN count, the cross-product matrix, and a random sample of cells | one `.pkl` per plate |
+| `feature_select` (screen) | Add up the plates' statistics and pool their samples, then run in order: `drop_na_columns` (any missing or infinite value), `frequency_threshold` (`freq_cut` 0.05, `unique_cut` 0.01) on the pooled sample, the default `blocklist`, `variance_threshold` (`min_variance` 1e-6) and `correlation_threshold` (0.9). The last four are `pycytominer.feature_select`; the variance and correlation filters run on a small table whose features have the same variances and correlations as over all cells | selected-features JSON |
+| `correct_normalize_write` (per plate) | Read only the selected features, correct and normalize the cells the same way, write float32 (metadata columns kept) | one parquet per plate |
 
-Validated: on a synthetic matrix with missing values, dominant values, discrete features, near-constant features and correlated duplicates, split over three "plates", this gives exactly the same features as `pycytominer.feature_select` on the pooled matrix.
+The frequency filter runs on a random sample of each plate's cells (`cells_sampled_per_plate`, 10,000), the same sample every run, because it needs the cells' values.
+The variance and correlation filters give the same result as `pycytominer.feature_select` on a table of all cells, except that of two features that are exact copies of each other, either one may be kept.
 
 ## Checks
 
-- `tests/test_bulk_utils.py`: the plate scaling equals pycytominer's `mad_robustize` (to 1e-12); the plate design is read correctly from both screens' platemaps and from a synthetic 96-well design; platemaps that cannot be described, a missing plate and a group of fewer than two wells are errors.
-- `tests/test_bulk_pipeline.py`: the screen configurations load and bad ones are rejected; the whole-screen steps say which step is missing; feature selection uses the configured cut-offs.
-- `tests/test_single_cell_utils.py`: the streaming feature selection equals `pycytominer.feature_select` on the pooled cells.
-- 2026-10-23: CHP-134 annotate, aggregate, 3a and 3b rerun through `bulk_pipeline.py` reproduce the existing per-plate profiles, the corrected and base bulk profiles (9,400 wells) and the shift and effect tables exactly (maximum difference 0).
-- 2026-10-21: every stage of `utils/run_full_profiling.sh` finished for both screens with no missing or unreadable file (`utils/verify_outputs.py`); per-well medians of the corrected single cells equal the bulk profile by Spearman 1.000 on one plate per screen (80 features).
+- `tests/test_bulk_utils.py`: on small tables with answers worked out by hand, the control-column alignment, the outer-column matching, the cell-count and row effects, the plate scaling and the feature filters; the plate design of both screens; a missing plate and platemaps that cannot be described are errors.
+- `tests/test_bulk_pipeline.py`: the screen configurations load and bad ones are rejected; cells are counted per well, and recounted when they change.
+- `tests/test_single_cell.py`: cells are corrected and then normalized as worked out by hand; the three steps run in order; the feature selection from statistics equals `pycytominer.feature_select` on all cells.
+- 2026-10-23: CHP-134 annotate, aggregate, 2b and 2c rerun through `bulk_pipeline.py` reproduce the existing per-plate profiles, the corrected and base bulk profiles (9,400 wells) and the shift and effect tables exactly (maximum difference 0).
+- 2026-10-21: an earlier version of the single-cell steps, with the same arithmetic and filters, finished for every plate of both screens (CHP-134: 27 plates, 12,679,483 cells, 1,605 features; SK-N-AS: 29 plates, 52,723,107 cells, 1,433 features); per-well medians of the corrected single cells equal the bulk profile by Spearman 1.000 on one plate per screen (80 features).

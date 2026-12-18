@@ -65,10 +65,13 @@ class ScreenConfig:
     qc_dir: pathlib.Path                  # read: the per-cell QC flags of 1.single_cell_qc
     annotated_dir: pathlib.Path           # written by annotate
     bulk_dir: pathlib.Path                # per-plate aggregates (written by aggregate) and every whole-screen output: counts, bulk profiles, correction tables
+    single_cell_dir: pathlib.Path         # every single-cell output (see single_cell_pipeline)
     annotated_glob: str
     per_plate_glob: str                   # the per-plate aggregates that pool reads
     # the numerical settings of `correct` and `feature_select` (see PARAMETERS)
     parameters: dict
+    # the cut-offs of the single-cell feature selection, independent of the bulk ones (see SINGLE_CELL_PARAMETERS)
+    single_cell_parameters: dict
 
     @property
     def raw_profile_dir(self) -> pathlib.Path:
@@ -88,7 +91,16 @@ PARAMETERS = {
     "correlation_threshold": "feature_select: pycytominer correlation_threshold",
 }
 
-_PATH_FIELDS = ("platemap_dir", "qc_dir", "annotated_dir", "bulk_dir")
+# the keys of `single_cell_parameters`
+SINGLE_CELL_PARAMETERS = {
+    "cells_sampled_per_plate": "the sample of cells the frequency filter runs on",
+    "freq_cut": "pycytominer frequency_threshold",
+    "unique_cut": "pycytominer frequency_threshold",
+    "min_variance": "pycytominer variance_threshold",
+    "correlation_threshold": "pycytominer correlation_threshold",
+}
+
+_PATH_FIELDS = ("platemap_dir", "qc_dir", "annotated_dir", "bulk_dir", "single_cell_dir")
 _TUPLE_FIELDS = ("raw_profile_dirs", "platemap_columns", "annotate_join_on", "nuclei_location_columns")
 
 
@@ -106,10 +118,10 @@ def config_from_dict(raw: dict) -> ScreenConfig:
     values["raw_profile_dirs"] = tuple(pathlib.Path(d) for d in values["raw_profile_dirs"])
     if not values["raw_profile_dirs"]:
         raise ValueError("screen configuration: raw_profile_dirs is empty")
-    given = set(values["parameters"] or {})
-    if given != set(PARAMETERS):
-        raise ValueError(f"screen configuration: parameters: missing keys {sorted(set(PARAMETERS) - given)}, "
-                         f"unknown keys {sorted(given - set(PARAMETERS))}")
+    for name, allowed in (("parameters", set(PARAMETERS)), ("single_cell_parameters", set(SINGLE_CELL_PARAMETERS))):
+        given = set(values[name] or {})
+        if given != allowed:
+            raise ValueError(f"screen configuration: {name}: missing keys {sorted(allowed - given)}, unknown keys {sorted(given - allowed)}")
     return ScreenConfig(**values)
 
 
@@ -301,7 +313,7 @@ def count_cells_per_well(config: ScreenConfig) -> pathlib.Path:
         counted.add(plate.replace(" ", "_"))
         print(f"{plate}: {int(counts['n_cells'].sum()):,} cells, {len(counts)} wells ({time.time() - t0:.0f}s)")
 
-    kept = existing[~_plate_key(existing[PLATE_COLUMN]).isin(counted)]
+    kept = existing[~bulk_utils.plate_key(existing[PLATE_COLUMN]).isin(counted)]
     if len(kept):
         print(f"kept the earlier counts of {kept[PLATE_COLUMN].nunique()} plates without an annotated profile here")
         parts.insert(0, kept)
@@ -364,11 +376,6 @@ def _with_values(frame: pd.DataFrame, features: list, values: np.ndarray) -> pd.
     return pd.concat([frame[meta].reset_index(drop=True), pd.DataFrame(values, columns=features)], axis=1)
 
 
-def _plate_key(plates: pd.Series) -> pd.Series:
-    """Plate names with spaces replaced by underscores (the pooled table does the same to the per-plate files' names)."""
-    return plates.astype(str).str.replace(" ", "_")
-
-
 def pool_plates(config: ScreenConfig) -> PooledProfiles:
     """Step 1-2: pool the per-plate aggregates, drop empty wells and the features that are missing or infinite anywhere.
 
@@ -412,7 +419,7 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
     """Steps 3-8: line up and match the control columns, keep the variant features, and subtract the cell-count and position effects.
 
     Writes the per-well shift (steps 3-4) and effects (step 8) and the layout amplitudes to the output folder (the
-    correction tables that `4b.single_cell_correct` applies to every cell). Reads the cell counts from there too.
+    correction tables that the single-cell steps apply to every cell). Reads the cell counts from there too.
     """
     if pooled is None:
         raise ValueError(f"`correct` needs the result of `pool_plates`: run the pool step in the same process (STEPS={WHOLE_SCREEN_STEPS})")
@@ -450,9 +457,9 @@ def correct(config: ScreenConfig, pooled: PooledProfiles | None) -> CorrectedPro
 
     # step 7: the cell-count effect and the position map (one amplitude per layout)
     counts = pd.read_csv(out_dir / f"{screen_name}_well_cell_counts.csv")   # from the counts step
-    counts[PLATE_COLUMN] = _plate_key(counts[PLATE_COLUMN])
+    counts[PLATE_COLUMN] = bulk_utils.plate_key(counts[PLATE_COLUMN])
     counts = counts.drop_duplicates([PLATE_COLUMN, WELL_COLUMN]).set_index([PLATE_COLUMN, WELL_COLUMN])["n_cells"]
-    idx = pd.MultiIndex.from_arrays([_plate_key(profiles[PLATE_COLUMN]), profiles[WELL_COLUMN]])
+    idx = pd.MultiIndex.from_arrays([bulk_utils.plate_key(profiles[PLATE_COLUMN]), profiles[WELL_COLUMN]])
     n_cells = counts.reindex(idx).to_numpy(dtype=float)
     print(f"wells with a cell count: {int(np.isfinite(n_cells).sum())} of {len(n_cells)}")
     assert np.isfinite(n_cells).mean() > 0.99, "cell counts missing for more than 1% of wells"
